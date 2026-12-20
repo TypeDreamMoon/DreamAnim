@@ -40,6 +40,13 @@ struct DREAMANIM_API FAnimNode_DreamFootContact : public FAnimNode_Base
 	float MaxPelvisOffset = 10.f;
 	UPROPERTY(EditAnywhere, Category=Contact)
 	float MaxSlope = 40.f;
+	/** Predict the next tread along the heading. Set to zero to disable preview traces. */
+	UPROPERTY(EditAnywhere, Category=Prediction, meta=(ClampMin="0", ClampMax="0.4"))
+	float LookAheadSeconds = 0.20f;
+	UPROPERTY(EditAnywhere, Category=Prediction, meta=(ClampMin="0"))
+	float MaxStepHeight = 40.f;
+	UPROPERTY(EditAnywhere, Category=Prediction, meta=(ClampMin="0"))
+	float ToeClearance = 5.f;
 	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
 	float StrideScale = 1.f;
 	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
@@ -57,6 +64,16 @@ private:
 		bool Valid = false;
 		FVector Point = FVector::ZeroVector;
 		FVector Normal = FVector::UpVector;
+		FTransform Base = FTransform::Identity;
+		uint32 BaseId = 0;
+		float Ahead = 0;
+		float Distance = 0;
+		// Short tread profile in world space. Filled on the game thread only.
+		FVector Axis = FVector::ZeroVector;
+		FVector Origin = FVector::ZeroVector;
+		struct FLip { double X, LowXHeight, HighXHeight; };
+		FLip Lips[3]{};
+		int32 Count = 0;
 	};
 	struct FSupport
 	{
@@ -65,6 +82,9 @@ private:
 		bool WasSwing = false;
 		FVector Anchor = FVector::ZeroVector;
 		FVector Residual = FVector::ZeroVector;
+		FVector LocalPin = FVector::ZeroVector;
+		uint32 BaseId = 0;
+		float Clearance = 0;
 	};
 	FBoneReference Hips;
 	FBoneReference Feet[2], Balls[2];
