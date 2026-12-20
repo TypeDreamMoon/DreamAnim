@@ -2,6 +2,35 @@
 
 Animation Blueprints and Control Rigs written as text, for Unreal Engine 5.8.
 
+### Ground contact in a pose chain
+
+```text
+Output = {
+    Locomotion;
+    Inertialization();
+    DreamFootContact(AnkleHeight = 12.0, BallHeight = 2.0, StrideScale = Self.StrideScale);
+};
+```
+
+Put the node after the state machine and inertial blends. It expects an upright
+character, centimetre units, a pelvis above a thigh / calf / ankle chain, and a
+ball bone directly under each ankle. Configure bone names and measure ankle and
+ball centres above the shoe sole in the reference pose. Set SoleDepth to the
+mesh-origin offset above the floor. A zero Weight bypasses the solver.
+
+The game thread probes static walkable surfaces below the feet with Visibility
+traces. Pose evaluation scales horizontal stride about the pelvis, anchors the
+active heel or ball in world space, corrects height and slope, and solves the
+legs without stretching. The solver limits pelvis travel and releases contacts
+on lift-off, fast discontinuities and loss of ground. A platform moving under a
+character is not a supported anchor space.
+
+For low shuffles and pivots, animate `DA_SwingL` or `DA_SwingR` above 0.35 during
+intentional travel. The optional output curves `DA_LockL/R`, `DA_ToeL/R`,
+`DA_BeforeL/R`, `DA_AfterL/R` and `DA_Pelvis` expose contact weight, pivot,
+horizontal offsets from the pin before and after the solve (cm), and pelvis Z.
+Measure the final socket positions across frames separately when checking slip.
+
 All logic stays in the C++ anim instance a Blueprint derives from. The anim graph, its state machines,
 cached poses, layers and linked graphs are written in `.dab` files. A file only reads C++ state and calls
 C++ functions; the build writes whatever Blueprint glue that needs. The text is the source of truth: a
