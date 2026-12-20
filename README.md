@@ -18,18 +18,33 @@ ball bone directly under each ankle. Configure bone names and measure ankle and
 ball centres above the shoe sole in the reference pose. Set SoleDepth to the
 mesh-origin offset above the floor. A zero Weight bypasses the solver.
 
-The game thread probes static walkable surfaces below the feet with Visibility
+The game thread probes walkable surfaces below the feet with Visibility
 traces. Pose evaluation scales horizontal stride about the pelvis, anchors the
 active heel or ball in world space, corrects height and slope, and solves the
 legs without stretching. The solver limits pelvis travel and releases contacts
-on lift-off, fast discontinuities and loss of ground. A platform moving under a
-character is not a supported anchor space.
+on lift-off, fast discontinuities and loss of ground. On a movable component
+the pin is stored in that component's space and reprojected from a game-thread
+snapshot. CharacterMovement must carry the capsule. The node does not move
+the actor or attach it to the platform.
+
+Set LookAheadSeconds to preview upcoming treads (default 0.20 s, capped at 90 cm).
+The node checks both ends of the shoe, refines reachable tread edges and uses
+MaxStepHeight and ToeClearance to guide the swing. A second reach check protects
+the heel if leg extension pulled it back over a lip. A zero horizon disables
+the extra probes. The profiles use additional game-thread traces, so limit
+their use for distant characters. They approximate the sole with two points.
+Rigid vertical lifts are the tested moving-base case. Deforming supports,
+network prediction, and characters with arbitrary gravity need separate testing.
 
 For low shuffles and pivots, animate `DA_SwingL` or `DA_SwingR` above 0.35 during
 intentional travel. The optional output curves `DA_LockL/R`, `DA_ToeL/R`,
 `DA_BeforeL/R`, `DA_AfterL/R` and `DA_Pelvis` expose contact weight, pivot,
 horizontal offsets from the pin before and after the solve (cm), and pelvis Z.
 Measure the final socket positions across frames separately when checking slip.
+
+For each side, DA_BaseL/R signals a movable hit. DA_StepL/R and DA_LeadL/R
+report the signed height and forward distance of a predicted change.
+DA_LiftL/R is the smoothed anticipatory adjustment before final clearance limits.
 
 All logic stays in the C++ anim instance a Blueprint derives from. The anim graph, its state machines,
 cached poses, layers and linked graphs are written in `.dab` files. A file only reads C++ state and calls
