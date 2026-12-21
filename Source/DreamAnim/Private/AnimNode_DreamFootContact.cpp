@@ -46,8 +46,8 @@ void FAnimNode_DreamFootContact::PreUpdate(const UAnimInstance* Instance)
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(DreamFootContact), false, Owner);
 	const FVector Velocity = Owner->GetCharacterMovement()->Velocity;
 	const double Speed = Velocity.Size2D();
+	GroundSpeed = float(Speed);
 	const FVector Ahead = Velocity.GetSafeNormal2D();
-	const auto* RiderBase = Cast<UPrimitiveComponent>(Owner->GetMovementBaseObject());
 	const double MinZ = FMath::Cos(FMath::DegreesToRadians(FMath::Clamp(MaxSlope, 0.f, 80.f)));
 	auto Trace = [&](FVector Start, FHitResult& Hit)
 	{
@@ -64,6 +64,7 @@ void FAnimNode_DreamFootContact::PreUpdate(const UAnimInstance* Instance)
 		if (!Fresh && Pin.Planted && (World.GetLocation() - Previous).Size2D() < 90.0)
 		{
 			Probe = Pin.Anchor;
+			const auto* RiderBase = LastBase[I].Get();
 			if (RiderBase && Pin.BaseId && RiderBase->GetUniqueID() == Pin.BaseId)
 				Probe = RiderBase->GetComponentTransform().TransformPosition(Pin.LocalPin);
 		}
@@ -77,6 +78,7 @@ void FAnimNode_DreamFootContact::PreUpdate(const UAnimInstance* Instance)
 			G.Normal = Hit.ImpactNormal;
 			if (const auto* Base = Hit.GetComponent(); Base && Base->Mobility == EComponentMobility::Movable)
 			{
+				LastBase[I] = Hit.GetComponent();
 				G.BaseId = Base->GetUniqueID();
 				G.Base = Base->GetComponentTransform();
 			}
@@ -161,9 +163,14 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 	if (Fresh || (World.GetLocation() - Previous).SizeSquared() > FMath::Square(90.0))
 	{
 		Support[0] = Support[1] = FSupport();
+		Legs[0] = Legs[1] = FLegHistory();
+		PelvisRate = 0.f;
+		SmoothedRise = StepOffset = 0.f;
+		Previous = World.GetLocation();
 		Height = 0.f;
 		Fresh = false;
 	}
+	const float RiseDelta = float(World.GetLocation().Z - Previous.Z);
 	Previous = World.GetLocation();
 	const float Alpha = FMath::Clamp(Weight, 0.f, 1.f);
 	FCSPose<FCompactPose> CS;
@@ -177,6 +184,8 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		FTransform A, B, C;
 		FVector Target, Contact, FootToBall, RollOffset = FVector::ZeroVector;
 		double Error = 0;
+		double Upper = 0, Lower = 0;
+		bool OnStep = false;
 		float Grip = 0;
 	};
 	FJob Jobs[2];
@@ -189,6 +198,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		if (!G.Valid || !Feet[I].IsValidToEvaluate(Bones) || !Balls[I].IsValidToEvaluate(Bones))
 		{
 			S = FSupport();
+			Legs[I] = FLegHistory();
 			continue;
 		}
 		J.Foot = Feet[I].GetCompactPoseIndex(Bones);
@@ -240,7 +250,10 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		if (S.Planted && G.BaseId) S.LocalPin = G.Base.InverseTransformPosition(S.Anchor);
 		const FVector Gap = S.Anchor - Contact;
 		const double Drift = Gap.Size2D();
-		if (Drift > MaxCorrection * 1.45)
+		// A rapidly travelling foot crossing the floor during an inertial blend
+		// is not a new support. Avoid pinning it for a single frame.
+		if (Drift > MaxCorrection * 1.45 ||
+			(S.Planted && Drift > 10.0 && (Gap - S.Residual).Size2D() > 5.0 + 550.0 * Dt))
 		{
 			S.Planted = false;
 			S.WasSwing = true;
@@ -249,19 +262,21 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		if (S.Planted)
 		{
 			J.Grip = 1.f - FMath::SmoothStep(PlantHeight, ReleaseHeight, float(Lift));
-			S.Residual = FVector(Gap.X, Gap.Y, 0).GetClampedToMaxSize(MaxCorrection);
+			const FVector Aim = FVector(Gap.X, Gap.Y, 0).GetClampedToMaxSize(MaxCorrection);
+			const FVector Release = S.Residual * FMath::Exp(-Dt * 23.f);
+			S.Residual = FMath::Lerp(Release, Aim, J.Grip);
 			J.Error = Drift;
 		}
 		else
 		{
-			S.Residual *= FMath::Exp(-Dt * 36.f);
+			S.Residual *= FMath::Exp(-Dt * 23.f);
 		}
-		const FVector XY = S.Planted ? FMath::Lerp(World.TransformVector(Warp), S.Residual, J.Grip)
-			: S.Residual + World.TransformVector(Warp);
+		const FVector XY = S.Residual + World.TransformVector(Warp) * (1.f-J.Grip);
 		const FVector FloorSample = Contact + XY * Alpha;
 		const double FloorZ = G.Point.Z - ((FloorSample.X - G.Point.X)*G.Normal.X +
 			(FloorSample.Y - G.Point.Y)*G.Normal.Y) / FMath::Max(G.Normal.Z, 0.25);
 		const double Dz = FMath::Clamp(FloorZ - World.GetLocation().Z + SoleDepth, -35.0, 35.0);
+		J.OnStep = G.Count > 0 || FMath::Abs(Dz) > 4. || FMath::Abs(G.Ahead) > 2.f;
 		double Surface = FMath::Max(Dz * Reach, Dz - Lift);
 		// A positive riser needs early clearance. On descent, lower the foot only
 		// once it has cleared the current ledge. Do not push a planted shoe.
@@ -276,6 +291,9 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		{
 			// Query the current pose against the sampled profile, including the
 			// horizontal IK correction. Anticipate an up-step on the swing only.
+			const double Travel = (World.TransformPosition(Ankle) - G.Origin).Dot(G.Axis);
+			const double Advance = FMath::Clamp(Travel * 0.065 / FMath::Max(0.001f, Dt), 0., 25.);
+			const double Sweeping = S.Planted ? 0. : FMath::SmoothStep(1.5, 10.0, Advance);
 			auto HeightAt = [&](const FVector& Bone, double Margin)
 			{
 				const double X = (World.TransformPosition(Bone) + XY*Alpha - G.Origin).Dot(G.Axis);
@@ -285,7 +303,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 					const auto& Lip = G.Lips[N];
 					const bool Rising = Lip.HighXHeight > Lip.LowXHeight;
 					const double Border = Lip.X + (Rising ? -Margin : Margin);
-					const double Pad = 1.0 + (Rising ? 14.0 * SwingAlpha : 3.0);
+					const double Pad = 1.0 + (Rising ? (29.0 + Advance) * FMath::Max(double(SwingAlpha),Sweeping) : 2.0);
 					if (X < Border - Pad) break;
 					const double T = FMath::SmoothStep(Border-Pad, Border+0.4, X);
 					Floor = FMath::Lerp(Lip.LowXHeight, Lip.HighXHeight, T);
@@ -293,7 +311,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 				return Floor - World.GetLocation().Z + SoleDepth;
 			};
 			const double HeelFloor = HeightAt(Ankle, 4.0);
-			const double BallFloor = HeightAt(Ball, 5.0);
+			const double BallFloor = HeightAt(Ball, 3.0);
 			Surface = FMath::Max3(Surface, HeelFloor - HeelLift, BallFloor - ToeLift);
 		}
 		Output.Curve.Set(I ? TEXT("DA_StepR") : TEXT("DA_StepL"), G.Ahead);
@@ -315,15 +333,34 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 			}
 		}
 		// Offset the pelvis just enough for the lower target to remain reachable without stretching.
-		const double Length = FVector::Dist(J.A.GetLocation(), J.B.GetLocation()) +
-			FVector::Dist(J.B.GetLocation(), Ankle);
+		J.Upper = FVector::Dist(J.A.GetLocation(), J.B.GetLocation());
+		J.Lower = FVector::Dist(J.B.GetLocation(), Ankle);
+		const double Length = J.Upper + J.Lower;
 		const FVector ToHip = J.A.GetLocation() - J.Target;
-		const double LimitZ = FMath::Sqrt(FMath::Max(0.0, FMath::Square(Length-0.2) - ToHip.SizeSquared2D()));
-		if (Reach > 0.2f) Desired = FMath::Min(Desired, float(LimitZ - ToHip.Z));
+		const double LimitZ = FMath::Sqrt(FMath::Max(0.0, FMath::Square(Length-0.65) - ToHip.SizeSquared2D()));
+		const float Load = FMath::SmoothStep(0.12f,0.8f,Reach);
+		Desired = FMath::Min(Desired, float(LimitZ - ToHip.Z)*Load);
 	}
 	Desired = FMath::Clamp(Desired, -MaxPelvisOffset, 0.f);
-	Height = FMath::Lerp(Height, Desired, 1.f - FMath::Exp(-Dt * 25.f));
-	const FVector Offset(0,0,Height);
+	// Critically damp the pelvis correction. A newly lifted foot must not
+	// cause the other leg to snap to full extension in one update.
+	const float Omega = 23.f;
+	const float Decay = FMath::Exp(-Dt*Omega);
+	const float Temp = (PelvisRate + Omega*(Height-Desired))*Dt;
+	Height = Desired + (Height-Desired+Temp)*Decay;
+	PelvisRate = (PelvisRate-Omega*Temp)*Decay;
+	// Reject the high-frequency part of capsule stair travel. The displacement
+	// is measured in world space, so a constant platform velocity passes through.
+	const float BiasLimit = MaxPelvisOffset * 0.9f;
+	const bool Climbing = GroundSpeed > 20.f && (Jobs[0].OnStep || Jobs[1].OnStep);
+	if (Dt > UE_SMALL_NUMBER)
+	{
+		const float RiseSpeed = Climbing ? RiseDelta / Dt : 0.f;
+		SmoothedRise = FMath::Lerp(SmoothedRise, RiseSpeed, 1.f - FMath::Exp(-Dt*12.f));
+		const float Impulse = Climbing ? Dt*SmoothedRise - RiseDelta : 0.f;
+		StepOffset = FMath::Clamp(StepOffset*FMath::Exp(-Dt*14.f) + Impulse,-BiasLimit,BiasLimit);
+	}
+	const FVector Offset(0,0,FMath::Clamp(Height + Alpha*StepOffset, -MaxPelvisOffset, BiasLimit));
 	const auto Parent = Bones.GetParentBoneIndex(PelvisIdx);
 	const FTransform ParentTM = Parent.IsValid() ? CS.GetComponentSpaceTransform(Parent) : FTransform::Identity;
 	Output.Pose[PelvisIdx].AddToTranslation(ParentTM.InverseTransformVector(Offset));
@@ -337,28 +374,71 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		J.B.AddToTranslation(Offset);
 		const FVector OldFoot = J.C.GetLocation();
 		J.C.AddToTranslation(Offset);
-		if (J.Grip > 0.f && J.Target.Z < J.A.GetLocation().Z)
+		auto& H = Legs[I];
+		const FVector Hip = J.A.GetLocation();
+		const FVector Axis = (J.C.GetLocation() - Hip).GetSafeNormal();
+		const FVector OriginalPole = FVector::VectorPlaneProject(J.B.GetLocation() - Hip, Axis);
+		FVector BendDir = OriginalPole.GetSafeNormal();
+		if (H.Valid)
 		{
-			// On a high step the capsule may rise faster than the pelvis can follow.
-			// Reach the extension limit vertically before pulling the shoe sideways.
-			const double Length = FVector::Distance(J.A.GetLocation(), J.B.GetLocation())
-				+ FVector::Distance(J.B.GetLocation(), J.C.GetLocation());
-			const double VerticalSq = FMath::Square(Length - 0.1) - (J.Target - J.A.GetLocation()).SizeSquared2D();
-			if (VerticalSq > 0.0)
+			const FVector Prev = FVector::VectorPlaneProject(H.Pole, Axis).GetSafeNormal();
+			const double Mix = 1.0 - FMath::Exp(-Dt*FMath::Lerp(6.0, 112.0, FMath::SmoothStep(1.0, 11.0, OriginalPole.Size())));
+			if (!Prev.IsNearlyZero()) BendDir = FMath::Lerp(Prev, BendDir, Mix).GetSafeNormal();
+		}
+		if (BendDir.IsNearlyZero()) BendDir = FVector::VectorPlaneProject(FVector::RightVector, Axis).GetSafeNormal();
+		const FVector Pole = Hip + BendDir*100.;
+		const double SumSq = J.Upper*J.Upper + J.Lower*J.Lower;
+		const double Product = FMath::Max(2.*J.Upper*J.Lower, 0.001);
+		auto Flexion = [&](FVector End) {
+			return float(FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(((End-Hip).SizeSquared()-SumSq)/Product,-1.,1.))));
+		};
+		bool LimitedLift = false;
+		if (J.Target.Z < Hip.Z && SoftKneeDegrees > 0.f)
+		{
+			// Preserve horizontal pinning and avoid the two-bone singularity.
+			const float Wanted = Flexion(J.Target);
+			const float Slack = FMath::Clamp(SoftKneeDegrees, 0.f, 20.f);
+			float Flex = Wanted >= 2*Slack ? Wanted : Slack + Wanted*Wanted/(4.f*Slack);
+			if (H.Valid && Dt > 0.f && Dt < 0.08f)
 			{
-				const double Lowest = J.A.GetLocation().Z - FMath::Sqrt(VerticalSq);
-				const double Rise = FMath::Max(0.0, Lowest - J.Target.Z);
-				J.Target.Z += Rise * J.Grip;
-				// Report loss of vertical support even if the horizontal pin is still valid.
+				// Allow the authored push-off to straighten the leg before the capsule
+				// leaves the ground. A stationary jump must not inherit walk damping.
+				const float Fast = FMath::SmoothStep(170.f,550.f,GroundSpeed);
+				const float MaxOpen = J.OnStep ? FMath::Lerp(430.f, 940.f, Fast) : 1080.f;
+				const float RateLimit = J.OnStep ? FMath::Lerp(14500.f,31000.f,Fast) : 33500.f;
+				const float Speed = FMath::Max(-MaxOpen, H.BendRate - RateLimit*Dt);
+				const float Carry = J.OnStep && !Support[I].Planted ? 230.f : 0.f;
+				Flex = FMath::Max(Flex, H.Bend + FMath::Min(Carry, Speed)*Dt);
+				if (!Support[I].Planted && (J.OnStep || GroundSpeed > 10.f))
+				{
+					const float MaxFold = J.OnStep ? FMath::Lerp(490.f,1120.f,Fast) : 1240.f;
+					const float FoldRate = FMath::Clamp(H.BendRate + (J.OnStep ? 17000.f : 35000.f)*Dt, 285.f, MaxFold);
+					const float UpperBound = H.Bend + FoldRate*Dt;
+					if (Flex > UpperBound) { Flex = UpperBound; LimitedLift = true; }
+				}
+			}
+			const double VerticalSq = SumSq + Product * FMath::Cos(FMath::DegreesToRadians(double(Flex))) -
+				(J.Target-Hip).SizeSquared2D();
+			if (VerticalSq > 0.)
+			{
+				double Rise = Hip.Z - FMath::Sqrt(VerticalSq) - J.Target.Z;
+				// If swing travel was softened, retain the minimum safe height. At
+				// an edge the endpoint pass below checks each side of the riser.
+				if (LimitedLift && !Ground[I].Count)
+				{
+					const double Floor = Ground[I].Point.Z - World.GetLocation().Z + SoleDepth;
+					Rise = FMath::Max(Rise, Floor + FMath::Max(double(AnkleHeight), BallHeight-J.FootToBall.Z) - J.Target.Z);
+				}
+				if (!LimitedLift) Rise = FMath::Max(0.,Rise);
+				J.Target.Z += Rise*Alpha;
 				J.Grip *= 1.f - FMath::SmoothStep(0.5f, 4.f, float(Rise));
 			}
 		}
-		const FVector Pole = J.B.GetLocation() + (J.B.GetLocation() - (J.A.GetLocation() + J.C.GetLocation()) * 0.5) * 3.0;
 		AnimationCore::SolveTwoBoneIK(J.A, J.B, J.C, Pole, J.Target, false, 1.0, 1.0);
 		// A descending swing can run out of reach. The first solve may pull
 		// the heel back over the lip. Recheck the actual endpoints once.
 		const auto& G = Ground[I];
-		if (G.Count && (J.C.GetLocation()-J.Target).SizeSquared2D() > 0.01)
+		if (G.Count && (LimitedLift || (J.C.GetLocation()-J.Target).SizeSquared2D() > 0.01))
 		{
 			auto Deficit = [&](const FVector& Bone, double CentreHeight)
 			{
@@ -382,6 +462,11 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 				AnimationCore::SolveTwoBoneIK(J.A, J.B, J.C, Pole, Corrected, false, 1.0, 1.0);
 			}
 		}
+		const float Actual = Flexion(J.C.GetLocation());
+		H.BendRate = H.Valid && Dt > 0.0001f ? FMath::Clamp((Actual-H.Bend)/Dt, -1200.f,1200.f) : 0.f;
+		H.Bend = Actual;
+		H.Pole = BendDir;
+		H.Valid = true;
 		Output.Pose[J.Hip] = J.A.GetRelativeTransform(HipParent);
 		Output.Pose[J.Knee] = J.B.GetRelativeTransform(J.A);
 		Output.Pose[J.Foot] = J.C.GetRelativeTransform(J.B);
@@ -392,5 +477,5 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		Output.Curve.Set(I ? TEXT("DA_AfterR") : TEXT("DA_AfterL"),
 			Support[I].Planted ? float((Solved - Support[I].Anchor).Size2D()) : 0.f);
 	}
-	Output.Curve.Set(TEXT("DA_Pelvis"), Height);
+	Output.Curve.Set(TEXT("DA_Pelvis"), float(Offset.Z));
 }

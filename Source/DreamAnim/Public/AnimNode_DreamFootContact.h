@@ -47,6 +47,9 @@ struct DREAMANIM_API FAnimNode_DreamFootContact : public FAnimNode_Base
 	float MaxStepHeight = 40.f;
 	UPROPERTY(EditAnywhere, Category=Prediction, meta=(ClampMin="0"))
 	float ToeClearance = 5.f;
+	/** Reserve knee flexion near full reach. Zero disables the reserve. */
+	UPROPERTY(EditAnywhere, Category=Contact, meta=(ClampMin="0", ClampMax="20"))
+	float SoftKneeDegrees = 12.f;
 	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
 	float StrideScale = 1.f;
 	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
@@ -89,7 +92,21 @@ private:
 	FBoneReference Hips;
 	FBoneReference Feet[2], Balls[2];
 	FGround Ground[2];
+	// Only read or written in PreUpdate. Each shoe can rest on a different tread.
+	TWeakObjectPtr<class UPrimitiveComponent> LastBase[2];
 	FSupport Support[2];
+	struct FLegHistory
+	{
+		bool Valid = false;
+		float Bend = 0;
+		float BendRate = 0;
+		FVector Pole = FVector::ZeroVector;
+	};
+	FLegHistory Legs[2];
+	float GroundSpeed = 0;
+	float PelvisRate = 0;
+	float SmoothedRise = 0;
+	float StepOffset = 0;
 	FTransform World = FTransform::Identity;
 	FVector Previous = FVector::ZeroVector;
 	float Dt = 0.f;
