@@ -27,6 +27,16 @@ the pin is stored in that component's space and reprojected from a game-thread
 snapshot. CharacterMovement must carry the capsule. The node does not move
 the actor or attach it to the platform.
 
+Each shoe retains the component under its own contact, including when it is
+different from the character's movement base. This matters on adjacent moving
+treads. Weak component references are resolved only during PreUpdate.
+
+SoftKneeDegrees reserves a bend near extension. The solver limits changes in
+flexion as the foot crosses a stair lip and filters the pelvis correction
+separately from the lateral contact. A value of zero disables the soft knee
+constraint. Compare flexion over consecutive frames in addition to horizontal
+lock error. A stationary pin can still produce an unstable knee.
+
 Set LookAheadSeconds to preview upcoming treads (default 0.20 s, capped at 90 cm).
 The node checks both ends of the shoe, refines reachable tread edges and uses
 MaxStepHeight and ToeClearance to guide the swing. A second reach check protects
