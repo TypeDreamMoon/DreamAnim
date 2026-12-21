@@ -44,6 +44,15 @@ During this catch, the solver softens extension at speed and limits abrupt
 knee flexion on the recovering leg. Step limits retain priority. A toe already
 lifting above PlantHeight cannot inherit an extended hold on entry.
 
+Transfer is an optional input for low foot exchanges. Set it to 0.5 during a
+shuffle or a walking stop to limit a near-floor jump between the previous ankle
+and a new pin. Use 1.0 while accelerating out of a stop to unwind a trailing
+anchor over several updates. Zero preserves ordinary contacts. Moving bases
+retain their own local anchors. An optional DA_Stair curve identifies signed
+stair motion (negative descending, positive ascending). A fast descent biases
+the hips down and reserves knee flexion before impact. Neither signal moves
+the capsule.
+
 Put the node after the state machine and inertial blends. It expects an upright
 character, centimetre units, a pelvis above a thigh / calf / ankle chain, and a
 ball bone directly under each ankle. Configure bone names and measure ankle and
