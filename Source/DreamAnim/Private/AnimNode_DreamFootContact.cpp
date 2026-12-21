@@ -163,6 +163,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		Support[0] = Support[1] = FSupport();
 		Legs[0] = Legs[1] = FLegHistory();
 		PelvisRate = 0.f;
+		PlantBias = FVector::ZeroVector;
 		SmoothedRise = StepOffset = 0.f;
 		Previous = World.GetLocation();
 		Height = 0.f;
@@ -171,7 +172,10 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 	const float RiseDelta = float(World.GetLocation().Z - Previous.Z);
 	Previous = World.GetLocation();
 	const float Alpha = FMath::Clamp(Weight, 0.f, 1.f);
-	const FVector Shift = RightAxis * (Alpha * FMath::Clamp(LateralShift,-6.f,6.f));
+	const float Request = FMath::Clamp(LateralShift,-6.f,6.f);
+	const float BakedShift = FMath::Clamp(Output.Curve.Get(TEXT("DA_BakedShift")),
+		FMath::Min(0.f,Request),FMath::Max(0.f,Request));
+	const FVector Shift = RightAxis * (Alpha * (Request-BakedShift));
 	const FQuat Steering(FVector::UpVector,FMath::DegreesToRadians(FMath::Clamp(SwingYaw,-20.f,20.f)));
 	FCSPose<FCompactPose> CS;
 	CS.InitPose(Output.Pose);
@@ -190,6 +194,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 	};
 	FJob Jobs[2];
 	float Desired = 0.f;
+	FVector Stance = FVector::ZeroVector;
 	for (int32 I = 0; I < 2; ++I)
 	{
 		auto& S = Support[I];
@@ -247,12 +252,17 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		FVector Warp = Ankle - Origin;
 		Warp.Z = 0;
 		Warp = Steering.RotateVector(Warp)*FMath::Clamp(StrideScale,0.7f,1.25f) - Warp;
-		if (Swing || Lift > ReleaseHeight)
+		const bool Plant = !Swing && Output.Curve.Get(I ? TEXT("DA_PlantR") : TEXT("DA_PlantL")) > .01f;
+		// An explicit plant can extend an existing lock through a blend.
+		// Do not plant an airborne foot before it actually comes down.
+		const bool Hold = Plant && S.Planted && Lift < 4.0;
+		if (GroundSpeed > 80.f && S.ReturnAge < .20f) S.ReturnAge = 1.f;
+		if ((S.Held && !Plant) || Swing || (Lift > ReleaseHeight && !Hold))
 		{
 			S.Planted = false;
 			S.WasSwing = true;
 		}
-		if (!Swing && !S.Planted && Lift <= PlantHeight)
+		if (!Swing && !S.Planted && Lift <= PlantHeight && S.ReturnAge >= .19f && !(S.Held && !Plant))
 		{
 			S.Anchor = Contact + World.TransformVector(Warp) + (S.WasSwing ? FVector::ZeroVector : S.Residual);
 			S.WasSwing = false;
@@ -264,8 +274,9 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		const double Drift = Gap.Size2D();
 		// A rapidly travelling foot crossing the floor during an inertial blend
 		// is not a new support. Avoid pinning it for a single frame.
-		if (Drift > MaxCorrection * 1.45 ||
-			(S.Planted && Drift > 10.0 && (Gap - S.Residual).Size2D() > 5.0 + 550.0 * Dt))
+		const float Budget = Hold ? MaxCorrection * 2.f : MaxCorrection;
+		if (Drift > Budget * 1.45 ||
+			(!Hold && S.Planted && Drift > 10.0 && (Gap - S.Residual).Size2D() > 5.0 + 550.0 * Dt))
 		{
 			S.Planted = false;
 			S.WasSwing = true;
@@ -273,15 +284,33 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		const float Reach = 1.f - FMath::SmoothStep(1.f, 20.f, float(Lift));
 		if (S.Planted)
 		{
-			J.Grip = 1.f - FMath::SmoothStep(PlantHeight, ReleaseHeight, float(Lift));
-			const FVector Aim = FVector(Gap.X, Gap.Y, 0).GetClampedToMaxSize(MaxCorrection);
+			J.Grip = Hold ? 1.f : 1.f - FMath::SmoothStep(PlantHeight, ReleaseHeight, float(Lift));
+			const FVector Aim = FVector(Gap.X, Gap.Y, 0).GetClampedToMaxSize(Budget);
 			const FVector Release = S.Residual * FMath::Exp(-Dt * 23.f);
 			S.Residual = FMath::Lerp(Release, Aim, J.Grip);
+			S.ReturnAge = 1.f;
 			J.Error = Drift;
 		}
 		else
 		{
-			S.Residual *= FMath::Exp(-Dt * 23.f);
+			if (S.Held && S.Residual.Size2D() > 5.0)
+			{
+				S.ReturnAge = 0.f;
+				S.ReturnFrom = S.Residual;
+			}
+			S.ReturnAge += Dt;
+			if (S.ReturnAge < .20f)
+				S.Residual = S.ReturnFrom * (1.f - FMath::SmoothStep(0.f,.20f,S.ReturnAge));
+			else
+				S.Residual *= FMath::Exp(-Dt * 23.f);
+		}
+		S.Held = S.Planted && Plant;
+		// For a late braking phase, sit back over the pinned heel. Otherwise
+		// it would trail beyond the leg's reach before the catch foot arrives.
+		if (S.Held && Drift > 12.0)
+		{
+			const FVector Pull = World.InverseTransformVector(S.Residual);
+			Stance += Pull.GetSafeNormal2D() * FMath::Min(9., (Drift-12.)*.38) * Alpha;
 		}
 		const FVector XY = S.Residual + World.TransformVector(Warp) * (1.f-J.Grip);
 		const FVector FloorSample = Contact + XY * Alpha;
@@ -299,6 +328,12 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 			Adjust = FMath::Max(-7.f, G.Ahead * 0.3f) * SwingAlpha * Reach;
 		S.Clearance = S.Planted ? 0.f : FMath::Lerp(S.Clearance, Adjust, 1.f - FMath::Exp(-Dt * 29.f));
 		Surface = FMath::Max(Dz - Lift, Surface + S.Clearance);
+		if (S.ReturnAge < .20f)
+		{
+			// Keep the released shoe in swing until its horizontal correction
+			// is paid back. Replanting it on the very next tick causes a snap.
+			Surface += FMath::Sin(UE_PI*S.ReturnAge/.20f) * FMath::Min(3., S.ReturnFrom.Size2D()*.085);
+		}
 		if (G.Count)
 		{
 			// Query the current pose against the sampled profile, including the
@@ -348,7 +383,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		J.Upper = FVector::Dist(J.A.GetLocation(), J.B.GetLocation());
 		J.Lower = FVector::Dist(J.B.GetLocation(), Ankle);
 		const double Length = J.Upper + J.Lower;
-		const FVector ToHip = J.A.GetLocation() + Shift - J.Target;
+		const FVector ToHip = J.A.GetLocation() + Shift + PlantBias - J.Target;
 		const double LimitZ = FMath::Sqrt(FMath::Max(0.0, FMath::Square(Length-0.65) - ToHip.SizeSquared2D()));
 		const float Load = FMath::SmoothStep(0.12f,0.8f,Reach);
 		Desired = FMath::Min(Desired, float(LimitZ - ToHip.Z)*Load);
@@ -372,7 +407,8 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		const float Impulse = Climbing ? Dt*SmoothedRise - RiseDelta : 0.f;
 		StepOffset = FMath::Clamp(StepOffset*FMath::Exp(-Dt*14.f) + Impulse,-BiasLimit,BiasLimit);
 	}
-	const FVector Offset = Shift + FVector(0,0,FMath::Clamp(Height + Alpha*StepOffset - Shift.Size2D()*.34,
+	PlantBias = FMath::Lerp(PlantBias,Stance.GetClampedToMaxSize(9.),1.f-FMath::Exp(-Dt*(Stance.IsNearlyZero() ? 14.f : 32.f)));
+	const FVector Offset = Shift + PlantBias + FVector(0,0,FMath::Clamp(Height + Alpha*StepOffset - Shift.Size2D()*.34,
 		-double(MaxPelvisOffset),double(BiasLimit)));
 	const auto Parent = Bones.GetParentBoneIndex(PelvisIdx);
 	const FTransform ParentTM = Parent.IsValid() ? CS.GetComponentSpaceTransform(Parent) : FTransform::Identity;

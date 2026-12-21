@@ -87,6 +87,9 @@ private:
 		bool Planted = false;
 		bool Toe = false;
 		bool WasSwing = false;
+		bool Held = false;
+		float ReturnAge = 1.f;
+		FVector ReturnFrom = FVector::ZeroVector;
 		FVector Anchor = FVector::ZeroVector;
 		FVector Residual = FVector::ZeroVector;
 		FVector LocalPin = FVector::ZeroVector;
@@ -111,6 +114,7 @@ private:
 	float GroundSpeed = 0;
 	FVector RightAxis = FVector::RightVector;
 	float PelvisRate = 0;
+	FVector PlantBias = FVector::ZeroVector;
 	float SmoothedRise = 0;
 	float StepOffset = 0;
 	FTransform World = FTransform::Identity;
