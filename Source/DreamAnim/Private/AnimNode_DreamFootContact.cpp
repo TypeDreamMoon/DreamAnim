@@ -172,6 +172,10 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 	const float RiseDelta = float(World.GetLocation().Z - Previous.Z);
 	Previous = World.GetLocation();
 	const float Alpha = FMath::Clamp(Weight, 0.f, 1.f);
+	// A braking clip has little time to catch the free leg. Slow its fold
+	// while the supporting leg keeps a soft knee through the heel strike.
+	const bool Braking = Output.Curve.Get(TEXT("DA_PlantL")) > .01f ||
+		Output.Curve.Get(TEXT("DA_PlantR")) > .01f;
 	const float Request = FMath::Clamp(LateralShift,-6.f,6.f);
 	const float BakedShift = FMath::Clamp(Output.Curve.Get(TEXT("DA_BakedShift")),
 		FMath::Min(0.f,Request),FMath::Max(0.f,Request));
@@ -255,7 +259,8 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		const bool Plant = !Swing && Output.Curve.Get(I ? TEXT("DA_PlantR") : TEXT("DA_PlantL")) > .01f;
 		// An explicit plant can extend an existing lock through a blend.
 		// Do not plant an airborne foot before it actually comes down.
-		const bool Hold = Plant && S.Planted && Lift < 4.0;
+		const bool Hold = Plant && S.Planted && Lift < 4.0 &&
+			(S.Held || !Toe || Lift <= PlantHeight);
 		if (GroundSpeed > 80.f && S.ReturnAge < .20f) S.ReturnAge = 1.f;
 		if ((S.Held && !Plant) || Swing || (Lift > ReleaseHeight && !Hold))
 		{
@@ -304,7 +309,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 			else
 				S.Residual *= FMath::Exp(-Dt * 23.f);
 		}
-		S.Held = S.Planted && Plant;
+		S.Held = S.Planted && Plant && (Hold || Lift <= PlantHeight);
 		// For a late braking phase, sit back over the pinned heel. Otherwise
 		// it would trail beyond the leg's reach before the catch foot arrives.
 		if (S.Held && Drift > 12.0)
@@ -446,22 +451,23 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		{
 			// Preserve horizontal pinning and avoid the two-bone singularity.
 			const float Wanted = Flexion(J.Target);
-			const float Slack = FMath::Clamp(SoftKneeDegrees, 0.f, 20.f);
+			const float Catch = Braking && !J.OnStep ? 7.5f * FMath::SmoothStep(220.f,475.f,GroundSpeed) : 0.f;
+			const float Slack = FMath::Clamp(SoftKneeDegrees + Catch, 0.f, 20.f);
 			float Flex = Wanted >= 2*Slack ? Wanted : Slack + Wanted*Wanted/(4.f*Slack);
 			if (H.Valid && Dt > 0.f && Dt < 0.08f)
 			{
 				// Allow the authored push-off to straighten the leg before the capsule
 				// leaves the ground. A stationary jump must not inherit walk damping.
 				const float Fast = FMath::SmoothStep(170.f,550.f,GroundSpeed);
-				const float MaxOpen = J.OnStep ? FMath::Lerp(430.f, 940.f, Fast) : 1080.f;
-				const float RateLimit = J.OnStep ? FMath::Lerp(14500.f,31000.f,Fast) : 33500.f;
+				const float MaxOpen = J.OnStep ? FMath::Lerp(430.f, 940.f, Fast) : (Braking ? 810.f : 1080.f);
+				const float RateLimit = J.OnStep ? FMath::Lerp(14500.f,31000.f,Fast) : (Braking ? 23800.f : 33500.f);
 				const float Speed = FMath::Max(-MaxOpen, H.BendRate - RateLimit*Dt);
 				const float Carry = J.OnStep && !Support[I].Planted ? 230.f : 0.f;
 				Flex = FMath::Max(Flex, H.Bend + FMath::Min(Carry, Speed)*Dt);
 				if (!Support[I].Planted && (J.OnStep || GroundSpeed > 10.f))
 				{
-					const float MaxFold = J.OnStep ? FMath::Lerp(490.f,1120.f,Fast) : 1240.f;
-					const float FoldRate = FMath::Clamp(H.BendRate + (J.OnStep ? 17000.f : 35000.f)*Dt, 285.f, MaxFold);
+					const float MaxFold = J.OnStep ? FMath::Lerp(490.f,1120.f,Fast) : (Braking ? 790.f : 1240.f);
+					const float FoldRate = FMath::Clamp(H.BendRate + (J.OnStep ? 17000.f : Braking ? 24000.f : 35000.f)*Dt, 285.f, MaxFold);
 					const float UpperBound = H.Bend + FoldRate*Dt;
 					if (Flex > UpperBound) { Flex = UpperBound; LimitedLift = true; }
 				}

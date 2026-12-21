@@ -40,6 +40,9 @@ contact during the entry blend. End the curve as the other foot takes weight.
 A plant temporarily allows up to twice the ordinary correction distance,
 shifts the hips towards a trailing support and eases back into the release.
 It cannot acquire a foot high in the air. DA_SwingL/R still override a plant.
+During this catch, the solver softens extension at speed and limits abrupt
+knee flexion on the recovering leg. Step limits retain priority. A toe already
+lifting above PlantHeight cannot inherit an extended hold on entry.
 
 Put the node after the state machine and inertial blends. It expects an upright
 character, centimetre units, a pelvis above a thigh / calf / ankle chain, and a
