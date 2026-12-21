@@ -22,14 +22,13 @@ The game thread probes walkable surfaces below the feet with Visibility
 traces. Pose evaluation scales horizontal stride about the pelvis, anchors the
 active heel or ball in world space, corrects height and slope, and solves the
 legs without stretching. The solver limits pelvis travel and releases contacts
-on lift-off, fast discontinuities and loss of ground. On a movable component
-the pin is stored in that component's space and reprojected from a game-thread
-snapshot. CharacterMovement must carry the capsule. The node does not move
-the actor or attach it to the platform.
+on lift-off, fast discontinuities and loss of ground.
 
-Each shoe retains the component under its own contact, including when it is
-different from the character's movement base. This matters on adjacent moving
-treads. Weak component references are resolved only during PreUpdate.
+CharacterMovement carries the capsule. Its current base provides one horizontal
+reference frame, while each shoe traces its own floor height and normal. A
+passing tread cannot tow a foot off a stationary landing. When the base changes,
+the solver rebinds each loaded pin at its previous world point. PreUpdate copies
+the base transform on the game thread. Evaluation never reads the component.
 
 SoftKneeDegrees reserves a bend near extension. The solver limits changes in
 flexion as the foot crosses a stair lip and filters the pelvis correction

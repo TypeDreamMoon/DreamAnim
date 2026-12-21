@@ -43,6 +43,10 @@ void FAnimNode_DreamFootContact::PreUpdate(const UAnimInstance* Instance)
 	World = Mesh->GetComponentTransform();
 	OnGround = Owner->GetCharacterMovement()->IsMovingOnGround();
 	if (!OnGround) return;
+	const auto* Base = Cast<UPrimitiveComponent>(Owner->GetMovementBaseObject());
+	const bool Carried = Base && Base->Mobility == EComponentMobility::Movable;
+	SupportId = Carried ? Base->GetUniqueID() : 0;
+	SupportFrame = Carried ? Base->GetComponentTransform() : FTransform::Identity;
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(DreamFootContact), false, Owner);
 	const FVector Velocity = Owner->GetCharacterMovement()->Velocity;
 	const double Speed = Velocity.Size2D();
@@ -64,9 +68,8 @@ void FAnimNode_DreamFootContact::PreUpdate(const UAnimInstance* Instance)
 		if (!Fresh && Pin.Planted && (World.GetLocation() - Previous).Size2D() < 90.0)
 		{
 			Probe = Pin.Anchor;
-			const auto* RiderBase = LastBase[I].Get();
-			if (RiderBase && Pin.BaseId && RiderBase->GetUniqueID() == Pin.BaseId)
-				Probe = RiderBase->GetComponentTransform().TransformPosition(Pin.LocalPin);
+			if (Pin.BaseId && Pin.BaseId == SupportId)
+				Probe = SupportFrame.TransformPosition(Pin.LocalPin);
 		}
 		FHitResult Hit;
 		auto& G = Ground[I];
@@ -76,12 +79,6 @@ void FAnimNode_DreamFootContact::PreUpdate(const UAnimInstance* Instance)
 		{
 			G.Point = Hit.ImpactPoint;
 			G.Normal = Hit.ImpactNormal;
-			if (const auto* Base = Hit.GetComponent(); Base && Base->Mobility == EComponentMobility::Movable)
-			{
-				LastBase[I] = Hit.GetComponent();
-				G.BaseId = Base->GetUniqueID();
-				G.Base = Base->GetComponentTransform();
-			}
 			if (LookAheadSeconds <= 0.f || MaxStepHeight <= 0.f) continue;
 			const FVector Ball = Mesh->GetSocketLocation(I == 0 ? LeftBall : RightBall);
 			G.Axis = (Ball - Foot).GetSafeNormal2D();
@@ -226,8 +223,20 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		const bool Toe = ToeLift + (S.Toe ? -0.35 : 0.35) < HeelLift;
 		const FVector Contact = World.TransformPosition(Toe ? Ball : Ankle);
 		const FVector Last = World.TransformPosition(S.Toe ? Ball : Ankle);
-		if (S.Planted && S.BaseId != G.BaseId) S = FSupport();
-		if (S.Planted && G.BaseId) S.Anchor = G.Base.TransformPosition(S.LocalPin);
+		if (S.Planted && S.BaseId != SupportId)
+		{
+			// A handoff keeps the last world pin. Never replay the departing
+			// step's transform or restart the swing at each tread.
+			S.BaseId = SupportId;
+		}
+		else if (S.Planted && SupportId)
+		{
+			const FVector CarriedPin = SupportFrame.TransformPosition(S.LocalPin);
+			if (FVector::DistSquared(CarriedPin,S.Anchor) < FMath::Square(90.0))
+				S.Anchor = CarriedPin;
+			else
+				S = FSupport();
+		}
 		// Transfer the world pin to the other support point when the shoe rolls.
 		if (S.Planted && Toe != S.Toe) S.Anchor += Contact - Last;
 		S.Toe = Toe;
@@ -245,9 +254,9 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 			S.Anchor = Contact + World.TransformVector(Warp) + (S.WasSwing ? FVector::ZeroVector : S.Residual);
 			S.WasSwing = false;
 			S.Planted = true;
-			S.BaseId = G.BaseId;
+			S.BaseId = SupportId;
 		}
-		if (S.Planted && G.BaseId) S.LocalPin = G.Base.InverseTransformPosition(S.Anchor);
+		if (S.Planted && SupportId) S.LocalPin = SupportFrame.InverseTransformPosition(S.Anchor);
 		const FVector Gap = S.Anchor - Contact;
 		const double Drift = Gap.Size2D();
 		// A rapidly travelling foot crossing the floor during an inertial blend
@@ -317,7 +326,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		Output.Curve.Set(I ? TEXT("DA_StepR") : TEXT("DA_StepL"), G.Ahead);
 		Output.Curve.Set(I ? TEXT("DA_LeadR") : TEXT("DA_LeadL"), G.Distance);
 		Output.Curve.Set(I ? TEXT("DA_LiftR") : TEXT("DA_LiftL"), S.Clearance);
-		Output.Curve.Set(I ? TEXT("DA_BaseR") : TEXT("DA_BaseL"), G.BaseId ? 1.f : 0.f);
+		Output.Curve.Set(I ? TEXT("DA_BaseR") : TEXT("DA_BaseL"), SupportId ? 1.f : 0.f);
 		J.Target = Ankle + World.InverseTransformVector(FVector(XY.X, XY.Y, Surface)) * Alpha;
 		if (Reach > 0.f)
 		{

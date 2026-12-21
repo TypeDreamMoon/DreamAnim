@@ -67,8 +67,6 @@ private:
 		bool Valid = false;
 		FVector Point = FVector::ZeroVector;
 		FVector Normal = FVector::UpVector;
-		FTransform Base = FTransform::Identity;
-		uint32 BaseId = 0;
 		float Ahead = 0;
 		float Distance = 0;
 		// Short tread profile in world space. Filled on the game thread only.
@@ -92,8 +90,9 @@ private:
 	FBoneReference Hips;
 	FBoneReference Feet[2], Balls[2];
 	FGround Ground[2];
-	// Only read or written in PreUpdate. Each shoe can rest on a different tread.
-	TWeakObjectPtr<class UPrimitiveComponent> LastBase[2];
+	// CharacterMovement owns horizontal transport. Per-shoe traces only decide height and tilt.
+	FTransform SupportFrame = FTransform::Identity;
+	uint32 SupportId = 0;
 	FSupport Support[2];
 	struct FLegHistory
 	{
