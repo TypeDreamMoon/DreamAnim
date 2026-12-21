@@ -44,13 +44,21 @@ void FAnimNode_DreamCornering::Evaluate_AnyThread(FPoseContext& Output)
 	const float Alpha = FMath::Clamp(Weight,0.f,1.f);
 	if (Alpha <= 0.f || Forward.IsNearlyZero() || !Links[0].IsValidToEvaluate(Bones) ||
 		!Links[1].IsValidToEvaluate(Bones)) return;
-	const float Roll = Alpha * FMath::Clamp(Bank,-24.f,24.f);
-	const float Look = Alpha * FMath::Clamp(LookYaw,-38.f,38.f);
-	const float Twist = Alpha * FMath::Clamp(ChestYaw,-24.f,24.f);
-	const float Pitch = Alpha * FMath::Clamp(Load,-8.f,10.f);
+	// Optional signed credits come from the actual evaluated mix, including
+	// clip crossfades. A pose on the way out must not reverse the requested turn.
+	auto Remaining = [&Output](float Target, FName Curve)
+	{
+		const float Credit = Output.Curve.Get(Curve);
+		return Target - FMath::Clamp(Credit,FMath::Min(Target,0.f),FMath::Max(Target,0.f));
+	};
+	const float Roll = Alpha * Remaining(FMath::Clamp(Bank,-24.f,24.f),TEXT("DA_BakedBank"));
+	const float Look = Alpha * Remaining(FMath::Clamp(LookYaw,-38.f,38.f),TEXT("DA_BakedLook"));
+	const float Twist = Alpha * Remaining(FMath::Clamp(ChestYaw,-24.f,24.f),TEXT("DA_BakedChest"));
+	const float Pitch = Alpha * Remaining(FMath::Clamp(Load,-8.f,10.f),TEXT("DA_BakedLoad"));
 	const float Trail = Alpha * FMath::Clamp(ArmLag,-12.f,12.f);
-	Output.Curve.Set(TEXT("DA_Bank"),Roll);
-	Output.Curve.Set(TEXT("DA_LeadYaw"),Look);
+	Output.Curve.Set(TEXT("DA_Bank"),Alpha * FMath::Clamp(Bank,-24.f,24.f));
+	Output.Curve.Set(TEXT("DA_LeadYaw"),Alpha * FMath::Clamp(LookYaw,-38.f,38.f));
+	Output.Curve.Set(TEXT("DA_ResidualBank"),Roll);
 	if (FMath::Abs(Roll)+FMath::Abs(Look)+FMath::Abs(Twist)+FMath::Abs(Pitch)+FMath::Abs(Trail) < 0.001f) return;
 	FCSPose<FCompactPose> Original;
 	Original.InitPose(Output.Pose);
