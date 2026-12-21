@@ -2,15 +2,31 @@
 
 Animation Blueprints and Control Rigs written as text, for Unreal Engine 5.8.
 
-### Ground contact in a pose chain
+### Cornering and ground contact
 
 ```text
 Output = {
     Locomotion;
     Inertialization();
-    DreamFootContact(AnkleHeight = 12.0, BallHeight = 2.0, StrideScale = Self.StrideScale);
+    DreamCornering(Bank = Self.Bank, LookYaw = Self.LookYaw, ChestYaw = Self.ChestYaw);
+    DreamFootContact(AnkleHeight = 12.0, BallHeight = 2.0, StrideScale = Self.StrideScale,
+        LateralShift = Self.ShiftCm, SwingYaw = Self.FootYaw);
 };
 ```
+
+The two nodes work independently. Bind the example properties to the corresponding
+fields on your animation instance. DreamCornering consumes filtered actor-space
+angles in degrees. Positive Bank leans to the right. LookYaw and ChestYaw are
+the intended heading offsets for the neck and chest, respectively. Load adds
+forward pitch, ArmLag delays shoulder rotation. Avoid applying the turn twice
+when an authored pivot already owns it. The node applies additive rotations to
+the configured spine, neck and upper arm bones, leaving the root untouched.
+DA_Bank and DA_LeadYaw expose the applied controls for drawing diagnostics.
+
+On DreamFootContact, LateralShift transfers weight towards actor right (cm),
+and SwingYaw turns the unplanted foot trajectory around the hips (degrees).
+Both are zero by default. A planted foot keeps its anchor while the hips move.
+Check the leg's reach and correction budget when tuning sharper turns.
 
 Put the node after the state machine and inertial blends. It expects an upright
 character, centimetre units, a pelvis above a thigh / calf / ankle chain, and a

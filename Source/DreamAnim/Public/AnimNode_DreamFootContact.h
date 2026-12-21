@@ -52,6 +52,12 @@ struct DREAMANIM_API FAnimNode_DreamFootContact : public FAnimNode_Base
 	float SoftKneeDegrees = 12.f;
 	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
 	float StrideScale = 1.f;
+	/** Pelvis shift in cm to actor right. The feet retain their pre-shift world goals. */
+	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
+	float LateralShift = 0.f;
+	/** Turn the horizontal swing trajectory towards travel. Units are degrees. */
+	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
+	float SwingYaw = 0.f;
 	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
 	float Weight = 1.f;
 
@@ -103,6 +109,7 @@ private:
 	};
 	FLegHistory Legs[2];
 	float GroundSpeed = 0;
+	FVector RightAxis = FVector::RightVector;
 	float PelvisRate = 0;
 	float SmoothedRise = 0;
 	float StepOffset = 0;

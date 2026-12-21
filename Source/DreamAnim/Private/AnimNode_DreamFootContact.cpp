@@ -41,6 +41,7 @@ void FAnimNode_DreamFootContact::PreUpdate(const UAnimInstance* Instance)
 	const auto* Owner = Cast<ACharacter>(Instance->TryGetPawnOwner());
 	if (!Mesh || !Owner || !Owner->GetCharacterMovement() || !Mesh->GetWorld()) return;
 	World = Mesh->GetComponentTransform();
+	RightAxis = World.InverseTransformVectorNoScale(Owner->GetActorRightVector()).GetSafeNormal2D();
 	OnGround = Owner->GetCharacterMovement()->IsMovingOnGround();
 	if (!OnGround) return;
 	const auto* Base = Cast<UPrimitiveComponent>(Owner->GetMovementBaseObject());
@@ -170,6 +171,8 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 	const float RiseDelta = float(World.GetLocation().Z - Previous.Z);
 	Previous = World.GetLocation();
 	const float Alpha = FMath::Clamp(Weight, 0.f, 1.f);
+	const FVector Shift = RightAxis * (Alpha * FMath::Clamp(LateralShift,-6.f,6.f));
+	const FQuat Steering(FVector::UpVector,FMath::DegreesToRadians(FMath::Clamp(SwingYaw,-20.f,20.f)));
 	FCSPose<FCompactPose> CS;
 	CS.InitPose(Output.Pose);
 	const auto PelvisIdx = Hips.GetCompactPoseIndex(Bones);
@@ -243,7 +246,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		J.Contact = Contact;
 		FVector Warp = Ankle - Origin;
 		Warp.Z = 0;
-		Warp *= FMath::Clamp(StrideScale, 0.7f, 1.25f) - 1.f;
+		Warp = Steering.RotateVector(Warp)*FMath::Clamp(StrideScale,0.7f,1.25f) - Warp;
 		if (Swing || Lift > ReleaseHeight)
 		{
 			S.Planted = false;
@@ -345,7 +348,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		J.Upper = FVector::Dist(J.A.GetLocation(), J.B.GetLocation());
 		J.Lower = FVector::Dist(J.B.GetLocation(), Ankle);
 		const double Length = J.Upper + J.Lower;
-		const FVector ToHip = J.A.GetLocation() - J.Target;
+		const FVector ToHip = J.A.GetLocation() + Shift - J.Target;
 		const double LimitZ = FMath::Sqrt(FMath::Max(0.0, FMath::Square(Length-0.65) - ToHip.SizeSquared2D()));
 		const float Load = FMath::SmoothStep(0.12f,0.8f,Reach);
 		Desired = FMath::Min(Desired, float(LimitZ - ToHip.Z)*Load);
@@ -369,7 +372,8 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		const float Impulse = Climbing ? Dt*SmoothedRise - RiseDelta : 0.f;
 		StepOffset = FMath::Clamp(StepOffset*FMath::Exp(-Dt*14.f) + Impulse,-BiasLimit,BiasLimit);
 	}
-	const FVector Offset(0,0,FMath::Clamp(Height + Alpha*StepOffset, -MaxPelvisOffset, BiasLimit));
+	const FVector Offset = Shift + FVector(0,0,FMath::Clamp(Height + Alpha*StepOffset - Shift.Size2D()*.34,
+		-double(MaxPelvisOffset),double(BiasLimit)));
 	const auto Parent = Bones.GetParentBoneIndex(PelvisIdx);
 	const FTransform ParentTM = Parent.IsValid() ? CS.GetComponentSpaceTransform(Parent) : FTransform::Identity;
 	Output.Pose[PelvisIdx].AddToTranslation(ParentTM.InverseTransformVector(Offset));
