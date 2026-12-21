@@ -164,7 +164,8 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		Legs[0] = Legs[1] = FLegHistory();
 		PelvisRate = 0.f;
 		PlantBias = FVector::ZeroVector;
-		SmoothedRise = StepOffset = 0.f;
+		SmoothedRise = StepOffset = Descent = 0.f;
+		FirstStep = INDEX_NONE;
 		Previous = World.GetLocation();
 		Height = 0.f;
 		Fresh = false;
@@ -177,7 +178,35 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 	const bool Braking = Output.Curve.Get(TEXT("DA_PlantL")) > .01f ||
 		Output.Curve.Get(TEXT("DA_PlantR")) > .01f;
 	const float Stair = FMath::Clamp(Output.Curve.Get(TEXT("DA_Stair")),-1.f,1.f);
-	const float Downhill = FMath::Max(0.f,-Stair)*FMath::SmoothStep(250.f,535.f,GroundSpeed);
+	// A cycle may start with full terrain weight. Ramp the extra compression
+	// independently so that the pelvis cannot lose an entire riser in one tick.
+	Descent = FMath::FInterpConstantTo(Descent,FMath::Max(0.f,-Stair),Dt,10.f);
+	const float Downhill = Descent*FMath::SmoothStep(250.f,535.f,GroundSpeed);
+	const auto Flat = [&](int32 I)
+	{
+		const auto& G = Ground[I];
+		return G.Valid && !G.Count && G.Normal.Z > .997 && FMath::Abs(G.Ahead)<2.f && Support[I].History;
+	};
+	if (!Settle || SupportId || !Flat(0) || !Flat(1) || GroundSpeed>210.f)
+		FirstStep = INDEX_NONE;
+	else
+	{
+		if (FirstStep == INDEX_NONE)
+		{
+			// Commit to the shoe already travelling. When both heels are down,
+			// let the trailing foot close first instead of swapping the feet.
+			for (auto& S : Support) S.StopBall = S.LastBall;
+			const auto& L = Support[0];
+			const auto& R = Support[1];
+			const double Lead = World.InverseTransformVector(L.LastBall-R.LastBall).Dot(
+				FVector::CrossProduct(RightAxis,FVector::UpVector));
+			// A long split at heel strike can still report the trailing toe as
+			// planted. Release that toe before the knee runs out of reach.
+			FirstStep = FMath::Abs(Lead)<40. && L.Planted != R.Planted ? int32(L.Planted) : int32(Lead>0.);
+			SettleAge = 0.f;
+		}
+		SettleAge += Dt;
+	}
 	const float Request = FMath::Clamp(LateralShift,-6.f,6.f);
 	const float BakedShift = FMath::Clamp(Output.Curve.Get(TEXT("DA_BakedShift")),
 		FMath::Min(0.f,Request),FMath::Max(0.f,Request));
@@ -233,7 +262,9 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		const double Lift = FMath::Min(HeelLift, ToeLift);
 		// Low shuffles and toe pivots may only clear the floor by millimetres.
 		// An authored swing explicitly releases them, even under a crossfade.
-		const bool Swing = Output.Curve.Get(I ? TEXT("DA_SwingR") : TEXT("DA_SwingL")) > 0.35f;
+		const bool Restart = Transfer > .75f && !SupportId;
+		const bool Retain = Restart && S.Planted && GroundSpeed < 205.f && Lift <= PlantHeight;
+		const bool Swing = !Retain && Output.Curve.Get(I ? TEXT("DA_SwingR") : TEXT("DA_SwingL")) > 0.35f;
 		const bool Toe = ToeLift + (S.Toe ? -0.35 : 0.35) < HeelLift;
 		const FVector Contact = World.TransformPosition(Toe ? Ball : Ankle);
 		const FVector Last = World.TransformPosition(S.Toe ? Ball : Ankle);
@@ -258,12 +289,11 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		FVector Warp = Ankle - Origin;
 		Warp.Z = 0;
 		Warp = Steering.RotateVector(Warp)*FMath::Clamp(StrideScale,0.7f,1.25f) - Warp;
-		const bool Plant = !Swing && Output.Curve.Get(I ? TEXT("DA_PlantR") : TEXT("DA_PlantL")) > .01f;
+		const bool Plant = Retain || (!Swing && Output.Curve.Get(I ? TEXT("DA_PlantR") : TEXT("DA_PlantL")) > .01f);
 		// An explicit plant can extend an existing lock through a blend.
 		// Do not plant an airborne foot before it actually comes down.
 		const bool Hold = Plant && S.Planted && Lift < 4.0 &&
 			(S.Held || !Toe || Lift <= PlantHeight);
-		const bool Restart = Transfer > .75f && !SupportId;
 		if (!Restart && GroundSpeed > 80.f && S.ReturnAge < .20f) S.ReturnAge = 1.f;
 		// Give up a departing anchor before it pulls the rear knee
 		// completely straight. The foot pays back the correction in flight.
@@ -319,7 +349,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		S.Held = S.Planted && Plant && (Hold || Lift <= PlantHeight);
 		// For a late braking phase, sit back over the pinned heel. Otherwise
 		// it would trail beyond the leg's reach before the catch foot arrives.
-		if (S.Held && Drift > 12.0)
+		if (FirstStep==INDEX_NONE && S.Held && Drift > 12.0)
 		{
 			const FVector Pull = World.InverseTransformVector(S.Residual);
 			Stance += Pull.GetSafeNormal2D() * FMath::Min(9., (Drift-12.)*.38) * Alpha;
@@ -350,7 +380,9 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		// once it has cleared the current ledge. Do not push a planted shoe.
 		const float SwingAlpha = S.Planted ? 0.f : FMath::SmoothStep(0.35f, 6.f, float(Lift));
 		const float Obstacle = G.Ahead > 0.f ? FMath::Max(0.f, float(Dz) + G.Ahead + ToeClearance - float(Lift)) : 0.f;
-		float Adjust = Obstacle * SwingAlpha;
+		// At running speed the sampled profile already clears both shoe ends.
+		// Adding the next riser a second time creates a second arc just before impact.
+		float Adjust = Obstacle * SwingAlpha * (G.Count ? 1.f-FMath::SmoothStep(240.f,470.f,GroundSpeed) : 1.f);
 		if (G.Ahead < -2.f && Dz < -2.0 && !S.Planted)
 			Adjust = FMath::Max(-7.f, G.Ahead * 0.3f) * SwingAlpha * Reach;
 		S.Clearance = S.Planted ? 0.f : FMath::Lerp(S.Clearance, Adjust, 1.f - FMath::Exp(-Dt * 29.f));
@@ -387,6 +419,48 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 			const double HeelFloor = HeightAt(Ankle, 4.0);
 			const double BallFloor = HeightAt(Ball, 3.0);
 			Surface = FMath::Max3(Surface, HeelFloor - HeelLift, BallFloor - ToeLift);
+		}
+		if (FirstStep != INDEX_NONE)
+		{
+			const bool First = FirstStep == I;
+			const float T = FMath::Clamp((SettleAge-(First ? 0.f : .235f))/(First ? .225f : .205f),0.f,1.f);
+			const float WeightToPose = FMath::SmoothStep(0.f,1.f,T);
+			const FVector Raw = World.TransformPosition(Ball);
+			const FVector Delta = S.StopBall-Raw;
+			const float Arc = FMath::Sin(UE_PI*T);
+			const double StepHeight = FMath::Clamp((S.StopBall-World.GetLocation()).Size2D()*.16,2.5,7.);
+			const double FromZ = S.StopBall.Z - FloorZ - SoleDepth - BallHeight;
+			XY = FVector(Delta.X,Delta.Y,0.)*(1.f-WeightToPose);
+			if (First)
+			{
+				// If the swinging foot already passed its landing point, let it
+				// finish the step instead of pulling it all the way back in flight.
+				const FVector Axis = World.TransformVectorNoScale(FVector::CrossProduct(RightAxis,FVector::UpVector));
+				XY += Axis * (FMath::Clamp(Delta.Dot(Axis),0.,12.)*WeightToPose);
+			}
+			// The loaded foot can arrive heel first. Keep the horizontal
+			// anchor while its sole rolls down to the actual floor plane.
+			const double Arrival = 1.-FMath::SmoothStep(0.,.067,double(SettleAge));
+			Surface = Dz + FMath::Max(-Lift, (FromZ-ToeLift)*Arrival+Arc*StepHeight);
+			S.ReturnAge = 1.f;
+			S.Planted = T==0.f || T==1.f;
+			if (T==1.f && SettleAge-Dt >= (First ? .225f : .44f))
+				XY = FVector(S.LastBall.X-Raw.X,S.LastBall.Y-Raw.Y,0.);
+			S.Residual = XY;
+			S.Anchor = Contact+XY;
+			S.Held = false;
+			S.WasSwing = !S.Planted;
+			J.Grip = S.Planted ? 1.f-FMath::SmoothStep(.4f,2.f,float(Surface-Dz+Lift)) : 0.f;
+		}
+		if (Downhill>.5f && S.History && !S.Planted && !SupportId && Dt>0 && Dt<.08f)
+		{
+			// After toe-off the rear shoe still clears the previous tread.
+			// Descending the next riser belongs to the leading shoe only.
+			const FVector Axis = World.TransformVectorNoScale(FVector::CrossProduct(RightAxis,FVector::UpVector));
+			const FVector Point = World.TransformPosition(Ball);
+			const double Behind = (World.TransformPosition(Origin)-Point-XY).Dot(Axis);
+			const double Floor = S.LastBall.Z-Point.Z-Dt*55.;
+			if (Behind>7. && Lift>1.) Surface=FMath::Max(Surface,FMath::Min(35.,Floor));
 		}
 		Output.Curve.Set(I ? TEXT("DA_StepR") : TEXT("DA_StepL"), G.Ahead);
 		Output.Curve.Set(I ? TEXT("DA_LeadR") : TEXT("DA_LeadL"), G.Distance);
@@ -540,6 +614,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 			}
 		}
 		Support[I].LastAnkle=World.TransformPosition(J.C.GetLocation());
+		Support[I].LastBall=World.TransformPosition(J.C.GetLocation()+J.FootToBall+J.RollOffset);
 		Support[I].History=true;
 		const float Actual = Flexion(J.C.GetLocation());
 		H.BendRate = H.Valid && Dt > 0.0001f ? FMath::Clamp((Actual-H.Bend)/Dt, -1200.f,1200.f) : 0.f;

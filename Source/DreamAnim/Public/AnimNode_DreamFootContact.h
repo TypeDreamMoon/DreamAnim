@@ -62,6 +62,9 @@ struct DREAMANIM_API FAnimNode_DreamFootContact : public FAnimNode_Base
 	 * 1 releases a trailing plant when accelerating from a stop. */
 	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault,ClampMin="0",ClampMax="1"))
 	float Transfer = 0.f;
+	/** Flat-ground walking stop. Preserve the support and close one shoe at a time. */
+	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
+	bool Settle = false;
 	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
 	float Weight = 1.f;
 
@@ -89,6 +92,8 @@ private:
 	struct FSupport
 	{
 		FVector LastAnkle = FVector::ZeroVector;
+		FVector LastBall = FVector::ZeroVector;
+		FVector StopBall = FVector::ZeroVector;
 		bool History = false;
 		bool Planted = false;
 		bool Toe = false;
@@ -117,6 +122,9 @@ private:
 		FVector Pole = FVector::ZeroVector;
 	};
 	FLegHistory Legs[2];
+	float SettleAge = 0;
+	int32 FirstStep = INDEX_NONE;
+	float Descent = 0;
 	float GroundSpeed = 0;
 	FVector RightAxis = FVector::RightVector;
 	float PelvisRate = 0;
