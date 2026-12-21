@@ -460,7 +460,10 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 			const FVector Point = World.TransformPosition(Ball);
 			const double Behind = (World.TransformPosition(Origin)-Point-XY).Dot(Axis);
 			const double Floor = S.LastBall.Z-Point.Z-Dt*55.;
-			if (Behind>7. && Lift>1.) Surface=FMath::Max(Surface,FMath::Min(35.,Floor));
+			// Release the old tread before the shoe sweeps under the hip.
+			const double Trail = FMath::SmoothStep(18.,35.,Behind);
+			const double Low = 1.-FMath::SmoothStep(10.,26.,Lift);
+			Surface += Trail*Low*FMath::Clamp(Floor-Surface,0.,9.);
 		}
 		Output.Curve.Set(I ? TEXT("DA_StepR") : TEXT("DA_StepL"), G.Ahead);
 		Output.Curve.Set(I ? TEXT("DA_LeadR") : TEXT("DA_LeadL"), G.Distance);
@@ -543,6 +546,19 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 			return float(FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(((End-Hip).SizeSquared()-SumSq)/Product,-1.,1.))));
 		};
 		bool LimitedLift = false;
+		if (Downhill>0.f && !Support[I].Planted)
+		{
+			// At a fast descent the capsule can drop past the returning ankle.
+			// Reserve a minimum hip/ankle span before choosing the bend plane.
+			const double Minimum = SumSq + Product * FMath::Cos(FMath::DegreesToRadians(134.));
+			const double Z2 = Minimum - (J.Target-Hip).SizeSquared2D();
+			if (Z2>0.)
+			{
+				const double Limit = Hip.Z-FMath::Sqrt(Z2);
+				J.Target.Z -= Downhill * FMath::Max(0.,J.Target.Z-Limit);
+				LimitedLift = true;
+			}
+		}
 		if (J.Target.Z < Hip.Z && SoftKneeDegrees > 0.f)
 		{
 			// Preserve horizontal pinning and avoid the two-bone singularity.
