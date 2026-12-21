@@ -58,6 +58,10 @@ struct DREAMANIM_API FAnimNode_DreamFootContact : public FAnimNode_Base
 	/** Turn the horizontal swing trajectory towards travel. Units are degrees. */
 	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
 	float SwingYaw = 0.f;
+	/** Transition support. 0 keeps standard contact, 0.5 guards a shuffle,
+	 * 1 releases a trailing plant when accelerating from a stop. */
+	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault,ClampMin="0",ClampMax="1"))
+	float Transfer = 0.f;
 	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
 	float Weight = 1.f;
 
@@ -84,6 +88,8 @@ private:
 	};
 	struct FSupport
 	{
+		FVector LastAnkle = FVector::ZeroVector;
+		bool History = false;
 		bool Planted = false;
 		bool Toe = false;
 		bool WasSwing = false;
