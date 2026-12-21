@@ -50,7 +50,15 @@ and a new pin. Use 1.0 while accelerating out of a stop to unwind a trailing
 anchor over several updates. Zero preserves ordinary contacts. Moving bases
 retain their own local anchors. An optional DA_Stair curve identifies signed
 stair motion (negative descending, positive ascending). A fast descent biases
-the hips down and reserves knee flexion before impact. Neither signal moves
+the hips down and reserves knee flexion before impact. Compression ramps
+over time and toe-off retains clearance over the departing tread.
+
+Enable Settle only for a walking stop from an established cycle. The solver
+chooses the closing foot from support and forward separation, rolls the
+support heel down and then completes two short transfers over 0.44 s.
+Keep the flag high through that window, clearing it on interruption.
+It requires level static ground and speed at or below 210 cm/s. Moving
+bases and steps retain ordinary foot contact. Neither transfer moves
 the capsule.
 
 Put the node after the state machine and inertial blends. It expects an upright
