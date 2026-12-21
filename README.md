@@ -28,6 +28,19 @@ and SwingYaw turns the unplanted foot trajectory around the hips (degrees).
 Both are zero by default. A planted foot keeps its anchor while the hips move.
 Check the leg's reach and correction budget when tuning sharper turns.
 
+When mixing authored left and right arcs with procedural cornering, the
+optional DA_BakedBank, DA_BakedLook, DA_BakedChest and DA_BakedLoad curves
+give the signed rotation already in the clips (degrees). DA_BakedShift uses cm.
+The solver subtracts only the part in the same direction as the request, up
+to its magnitude. DA_ResidualBank reports the remaining additive bank.
+Unmarked straight runs retain the full procedural response.
+
+Use optional DA_PlantL or DA_PlantR on an authored stop to extend an existing
+contact during the entry blend. End the curve as the other foot takes weight.
+A plant temporarily allows up to twice the ordinary correction distance,
+shifts the hips towards a trailing support and eases back into the release.
+It cannot acquire a foot high in the air. DA_SwingL/R still override a plant.
+
 Put the node after the state machine and inertial blends. It expects an upright
 character, centimetre units, a pelvis above a thigh / calf / ankle chain, and a
 ball bone directly under each ankle. Configure bone names and measure ankle and
