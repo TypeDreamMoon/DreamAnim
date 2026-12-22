@@ -83,6 +83,14 @@ clearance to the free foot. On moving bases each contact keeps its own
 surface transform. A moving primitive cannot start carrying an actor
 standing on the stationary landing.
 
+For short step cycles, author `DA_ShortStride` at 1 on all samples
+including their level approach, and fade it with the pose. On a rig
+graph this enables a shoe clearance allowance during uphill swing and
+a short knee extension reserve at push-off, timed by `LandingTimes`.
+Positive `Transfer` below 0.75 also rolls off the old forefoot anchor
+on level ground during the launch. Leave the curve absent on normal
+long strides. Horizontal speed and camera motion stay with the host.
+
 For a stable stop or idle, enable `Resting` and supply `StandLeft` and
 `StandRight` as the nominal ankle offsets in cm along character forward
 and right. Zero uses the animation. The planner compares the heel, ball
