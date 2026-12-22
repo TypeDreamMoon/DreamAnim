@@ -292,6 +292,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 	// while the supporting leg keeps a soft knee through the heel strike.
 	const bool Braking = Output.Curve.Get(TEXT("DA_PlantL")) > .01f ||
 		Output.Curve.Get(TEXT("DA_PlantR")) > .01f;
+	const float ShortStride=Plan ? FMath::Clamp(Output.Curve.Get(TEXT("DA_ShortStride")),0.f,1.f) : 0.f;
 	const float Stair = FMath::Clamp(Output.Curve.Get(TEXT("DA_Stair")),-1.f,1.f);
 	// A cycle may start with full terrain weight. Ramp the extra compression
 	// independently so that the pelvis cannot lose an entire riser in one tick.
@@ -338,6 +339,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		FCompactPoseBoneIndex Foot, Knee, Hip;
 		FTransform A, B, C;
 		FVector Target, Contact, FootToBall, RollOffset = FVector::ZeroVector;
+		double DepartureLift = 0;
 		double Error = 0;
 		double Upper = 0, Lower = 0;
 		bool OnStep = false;
@@ -494,6 +496,28 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 				J.Grip=0.f;
 			}
 		}
+		const bool Departure = ShortStride>.05f && Transfer>0.f && Transfer<.75f && S.History &&
+			!SupportId && Dt>.0001f && Dt<.08f && !G.Count && GroundSpeed>1.f;
+
+		if (Departure)
+		{
+			const FVector Advance=World.TransformPosition(Ball)+XY-S.LastBall;
+			const double Travel=Advance.Size2D();
+			// Roll the shoe free before repaying the launch offset in air.
+			const double LastGap = S.LastBall.Z-G.Point.Z-SoleDepth-BallHeight;
+			const double Limit=Dt*FMath::Lerp(96.,300.+GroundSpeed+FMath::Clamp(Lift,0.,15.)*44.,
+				FMath::SmoothStep(.45,3.5,LastGap));
+			if (Travel>Limit)
+			{
+				const FVector Bias=Advance.GetSafeNormal2D()*(Limit-Travel);
+				XY+=Bias;
+				S.Residual+=Bias;
+				S.Planted=false;
+				S.WasSwing=true;
+				J.Grip=0.f;
+			}
+			J.DepartureLift=FMath::SmoothStep(65.,240.,Travel/Dt)*2.75;
+		}
 		const FVector FloorSample = Contact + XY * Alpha;
 		const double FloorZ = G.Point.Z - ((FloorSample.X - G.Point.X)*G.Normal.X +
 			(FloorSample.Y - G.Point.Y)*G.Normal.Y) / FMath::Max(G.Normal.Z, 0.25);
@@ -517,6 +541,8 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		Output.Curve.Set(I ? TEXT("DA_StrikeR") : TEXT("DA_StrikeL"),Plan ? G.StrikeDistance : 0.f);
 		S.Clearance = S.Planted ? 0.f : FMath::Lerp(S.Clearance, Adjust, 1.f - FMath::Exp(-Dt * 29.f));
 		Surface = FMath::Max(Dz - Lift, Surface + S.Clearance);
+		if (J.DepartureLift>0.)
+			Surface=FMath::Max(Surface,Dz+J.DepartureLift-Lift);
 		if (S.ReturnAge < .20f)
 		{
 			// Keep the released shoe in swing until its horizontal correction
@@ -742,6 +768,11 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		}
 		if (BendDir.IsNearlyZero()) BendDir = FVector::VectorPlaneProject(FVector::RightVector, Axis).GetSafeNormal();
 		const FVector Pole = Hip + BendDir*100.;
+		const float TToStrike = I ? LandingTimes.Y : LandingTimes.X;
+		const float Interval = FMath::Abs(LandingTimes.X-LandingTimes.Y);
+		const float Until = Interval>.1f ? TToStrike/Interval : 0.f;
+		const float Free = ShortStride*FMath::Max(0.f,Stair)*FMath::SmoothStep(.18f,.50f,Until)*
+			(1.f-FMath::SmoothStep(1.04f,1.45f,Until));
 		const double SumSq = J.Upper*J.Upper + J.Lower*J.Lower;
 		const double Product = FMath::Max(2.*J.Upper*J.Lower, 0.001);
 		auto Flexion = [&](FVector End) {
@@ -766,7 +797,9 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 			// Preserve horizontal pinning and avoid the two-bone singularity.
 			const float Wanted = Flexion(J.Target);
 			const float Catch = Braking && !J.OnStep ? 7.5f * FMath::SmoothStep(220.f,475.f,GroundSpeed) : 0.f;
-			const float Slack = FMath::Clamp(SoftKneeDegrees + Catch, 0.f, 20.f)+Downhill*28.f;
+			const float Spring = ShortStride*FMath::Max(0.f,Stair)*
+				FMath::SmoothStep(1.02f,1.36f,Until)*(1.f-FMath::SmoothStep(1.5f,1.88f,Until));
+			const float Slack = FMath::Clamp(SoftKneeDegrees + Catch, 0.f, 20.f)+Downhill*28.f+Spring*8.f;
 			float Flex = Wanted >= 2*Slack ? Wanted : Slack + Wanted*Wanted/(4.f*Slack);
 			if (H.Valid && Dt > 0.f && Dt < 0.08f)
 			{
@@ -788,7 +821,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 				Flex = FMath::Max(Flex, H.Bend + FMath::Min(Carry, Speed)*Dt);
 				if (!Support[I].Planted && (J.OnStep || GroundSpeed > 10.f))
 				{
-					const float MaxFold = J.OnStep ? FMath::Lerp(490.f,1120.f,Fast) : (Braking ? 790.f : 1240.f);
+					const float MaxFold = J.OnStep ? FMath::Lerp(490.f,1120.f,FMath::Max(Fast,.47f*Free)) : (Braking ? 790.f : 1240.f);
 					const float FoldRate = FMath::Clamp(H.BendRate + (J.OnStep ? 17000.f : Braking ? 24000.f : 35000.f)*Dt, 285.f, MaxFold);
 					const float UpperBound = H.Bend + FoldRate*Dt;
 					if (Flex > UpperBound) { Flex = UpperBound; LimitedLift = true; }
@@ -804,7 +837,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 				if (LimitedLift && !Ground[I].Count)
 				{
 					const double Floor = Ground[I].Point.Z - World.GetLocation().Z + SoleDepth;
-					Rise = FMath::Max(Rise, Floor + FMath::Max(double(AnkleHeight), BallHeight-J.FootToBall.Z) - J.Target.Z);
+					Rise = FMath::Max(Rise, Floor + J.DepartureLift + FMath::Max(double(AnkleHeight), BallHeight-J.FootToBall.Z) - J.Target.Z);
 				}
 				if (!LimitedLift) Rise = FMath::Max(0.,Rise);
 				J.Target.Z += Rise*Alpha;
@@ -836,7 +869,10 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 					if (X < Lip.X + (Lip.LowXHeight > Lip.HighXHeight ? 2.0 : -2.0)) break;
 					Floor = Lip.HighXHeight;
 				}
-				return Floor + CentreHeight + SoleDepth - Point.Z;
+				// The knee slew limiter can undercut an authored swing.
+				// Keep the travelling shoe above the intermediate tread only.
+				const double Buffer = !Support[I].Planted ? FMath::Min(ToeClearance,3.f)*Free : 0.;
+				return Floor + CentreHeight + SoleDepth + Buffer - Point.Z;
 			};
 			const FVector Heel = J.C.GetLocation();
 			const double Raise = FMath::Max(Deficit(Heel, AnkleHeight), Deficit(Heel + J.FootToBall + J.RollOffset, BallHeight));
