@@ -15,6 +15,22 @@ struct DREAMANIM_API FAnimNode_DreamFootContact : public FAnimNode_Base
 	/** Pass current targets as pose attributes to DreamGroundPelvis and DreamGroundLeg instead of writing bones. */
 	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
 	bool RigSolve = false;
+	/** The player has yielded to an idle pose. Never seek a new stance during a jump or a turn. */
+	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
+	bool Resting = false;
+	/** Seconds to left/right strike, plus forward contact offset in cm. Zero disables the phase probe. */
+	UPROPERTY(EditAnywhere, Category=Prediction, meta=(PinShownByDefault))
+	FVector3f LandingTimes = FVector3f::ZeroVector;
+	/** Distances behind foot, beyond ball and across half the outsole, cm. */
+	UPROPERTY(EditAnywhere, Category=Contact)
+	FVector SoleMargins = FVector(3.,5.,3.);
+	UPROPERTY(EditAnywhere, Category=Contact, meta=(ClampMin="0",ClampMax="40"))
+	float StanceRange = 24.f;
+	/** Resting ankle offsets from the mesh origin, forward and right (cm). */
+	UPROPERTY(EditAnywhere, Category=Contact)
+	FVector2D StandLeft = FVector2D::ZeroVector;
+	UPROPERTY(EditAnywhere, Category=Contact)
+	FVector2D StandRight = FVector2D::ZeroVector;
 	UPROPERTY(EditAnywhere, Category=Rig)
 	FName Pelvis = TEXT("pelvis");
 	UPROPERTY(EditAnywhere, Category=Rig)
@@ -83,6 +99,13 @@ private:
 		bool Valid = false;
 		FVector Point = FVector::ZeroVector;
 		FVector Normal = FVector::UpVector;
+		uint32 Base = 0;
+		FTransform Frame = FTransform::Identity;
+		bool HasSeat = false;
+		FVector Seat = FVector::ZeroVector;
+		float NextRise = 0;
+		float TimeToLand = 0;
+		float StrikeDistance = 0;
 		float Ahead = 0;
 		float Distance = 0;
 		// Short tread profile in world space. Filled on the game thread only.
@@ -109,11 +132,29 @@ private:
 		FVector LocalPin = FVector::ZeroVector;
 		uint32 BaseId = 0;
 		float Clearance = 0;
+		FVector FreeAnkle = FVector::ZeroVector;
+		float StepAge = 0;
+		float StepSpan = 0;
+		FVector Departure = FVector::ZeroVector;
+		bool Second = false;
 	};
 	FBoneReference Hips;
 	FBoneReference Feet[2], Balls[2];
 	FGround Ground[2];
-	// CharacterMovement owns horizontal transport. Per-shoe traces only decide height and tilt.
+	// Only touched in PreUpdate on the game thread. Never access a primitive in RigVM.
+	struct FSeat
+	{
+		TWeakObjectPtr<UPrimitiveComponent> Surface;
+		FVector Local = FVector::ZeroVector;
+		FVector Facing = FVector::ZeroVector;
+		FVector Previous = FVector::ZeroVector;
+	};
+	FSeat Seats[2];
+	TWeakObjectPtr<UPrimitiveComponent> ShoeBase[2];
+	float RestAge = 0.f;
+	float StanceLimit = 0.f;
+	float Lean = 0.f;
+	// CharacterMovement owns transport. The solver only moves the rendered skeleton.
 	FTransform SupportFrame = FTransform::Identity;
 	uint32 SupportId = 0;
 	FSupport Support[2];
