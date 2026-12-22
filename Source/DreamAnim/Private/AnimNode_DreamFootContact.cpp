@@ -773,8 +773,16 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 				// Allow the authored push-off to straighten the leg before the capsule
 				// leaves the ground. A stationary jump must not inherit walk damping.
 				const float Fast = FMath::SmoothStep(170.f,550.f,GroundSpeed);
-				const float MaxOpen = J.OnStep ? FMath::Lerp(430.f, 940.f, Fast) : (Braking ? 810.f : 1080.f);
-				const float RateLimit = J.OnStep ? FMath::Lerp(14500.f,31000.f,Fast) : (Braking ? 23800.f : 33500.f);
+				// A short uphill stride can turn over faster than horizontal speed
+				// suggests. The difference of the next two strike times is one
+				// half-cycle. Allow the knee to open in time for the landing,
+				// without accelerating the fold or relaxing the soft knee limit.
+				const float StepSeconds = FMath::Abs(LandingTimes.X-LandingTimes.Y);
+				const float Cadence = Plan && Stair>.5f && LandingTimes.Z>0.f && StepSeconds>.12f ?
+					FMath::SmoothStep(2.95f,5.3f,1.f/StepSeconds)*Stair : 0.f;
+				const float Release = FMath::Max(Fast,Cadence);
+				const float MaxOpen = J.OnStep ? FMath::Lerp(430.f, 940.f, Release) : (Braking ? 810.f : 1080.f);
+				const float RateLimit = J.OnStep ? FMath::Lerp(14500.f,31000.f,Release) : (Braking ? 23800.f : 33500.f);
 				const float Speed = FMath::Max(-MaxOpen, H.BendRate - RateLimit*Dt);
 				const float Carry = J.OnStep && !Support[I].Planted ? 230.f : 0.f;
 				Flex = FMath::Max(Flex, H.Bend + FMath::Min(Carry, Speed)*Dt);
