@@ -53,4 +53,9 @@ FRigUnit_DreamGroundLeg_Execute()
 	Rig->SetGlobalTransform(Thigh,A);
 	Rig->SetGlobalTransform(Calf,B);
 	Rig->SetGlobalTransform(Foot,C);
+	if (Right)
+	{
+		const FRigElementKey Marker(TEXT("DA_RigSolved"),ERigElementType::Curve);
+		if (Rig->Contains(Marker)) Rig->SetCurveValue(Marker,1.f);
+	}
 }
