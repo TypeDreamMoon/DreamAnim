@@ -8,6 +8,12 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Engine/World.h"
 #include "TwoBoneIK.h"
+#include "Animation/BuiltInAttributeTypes.h"
+#include "Animation/AttributeTypes.h"
+#include "HAL/IConsoleManager.h"
+
+static TAutoConsoleVariable<int32> CVarDreamGroundRig(TEXT("a.DreamAnim.GroundRig"),1,
+	TEXT("0: legacy contact. 1: use rig planning on opted-in graphs."));
 
 void FAnimNode_DreamFootContact::Initialize_AnyThread(const FAnimationInitializeContext& Context)
 {
@@ -170,6 +176,12 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		Height = 0.f;
 		Fresh = false;
 	}
+	const bool Plan = RigSolve && CVarDreamGroundRig.GetValueOnAnyThread()!=0;
+	auto Send = [&](FName Name, const FTransform& Value)
+	{
+		const UE::Anim::FAttributeId Key(Name,FCompactPoseBoneIndex(0));
+		Output.CustomAttributes.FindOrAdd<FTransformAnimationAttribute>(Key)->Value = Value;
+	};
 	const float RiseDelta = float(World.GetLocation().Z - Previous.Z);
 	Previous = World.GetLocation();
 	const float Alpha = FMath::Clamp(Weight, 0.f, 1.f);
@@ -516,7 +528,8 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		-double(MaxPelvisOffset),double(BiasLimit)));
 	const auto Parent = Bones.GetParentBoneIndex(PelvisIdx);
 	const FTransform ParentTM = Parent.IsValid() ? CS.GetComponentSpaceTransform(Parent) : FTransform::Identity;
-	Output.Pose[PelvisIdx].AddToTranslation(ParentTM.InverseTransformVector(Offset));
+	if (Plan) Send(TEXT("DA_GroundOffset"),FTransform(Offset));
+	else Output.Pose[PelvisIdx].AddToTranslation(ParentTM.InverseTransformVector(Offset));
 	for (int32 I = 0; I < 2; ++I)
 	{
 		FJob& J = Jobs[I];
@@ -601,7 +614,14 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 				J.Grip *= 1.f - FMath::SmoothStep(0.5f, 4.f, float(Rise));
 			}
 		}
-		AnimationCore::SolveTwoBoneIK(J.A, J.B, J.C, Pole, J.Target, false, 1.0, 1.0);
+		// Predict only the reachable endpoint for the planner's history. On
+		// the rig path the joint rotations are solved once, in the Forward event.
+		auto Place = [&](const FVector& Target)
+		{
+			if (Plan) J.C.SetLocation(Hip+(Target-Hip).GetClampedToMaxSize(J.Upper+J.Lower));
+			else AnimationCore::SolveTwoBoneIK(J.A, J.B, J.C, Pole, Target, false, 1.0, 1.0);
+		};
+		Place(J.Target);
 		// A descending swing can run out of reach. The first solve may pull
 		// the heel back over the lip. Recheck the actual endpoints once.
 		const auto& G = Ground[I];
@@ -626,7 +646,7 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 			if (Raise > 0.05)
 			{
 				const FVector Corrected = Heel + FVector(0,0,Raise * Alpha);
-				AnimationCore::SolveTwoBoneIK(J.A, J.B, J.C, Pole, Corrected, false, 1.0, 1.0);
+				Place(Corrected);
 			}
 		}
 		Support[I].LastAnkle=World.TransformPosition(J.C.GetLocation());
@@ -637,9 +657,17 @@ void FAnimNode_DreamFootContact::Evaluate_AnyThread(FPoseContext& Output)
 		H.Bend = Actual;
 		H.Pole = BendDir;
 		H.Valid = true;
-		Output.Pose[J.Hip] = J.A.GetRelativeTransform(HipParent);
-		Output.Pose[J.Knee] = J.B.GetRelativeTransform(J.A);
-		Output.Pose[J.Foot] = J.C.GetRelativeTransform(J.B);
+		if (Plan)
+		{
+			Send(I ? TEXT("DA_TargetR") : TEXT("DA_TargetL"),J.C);
+			Send(I ? TEXT("DA_PoleR") : TEXT("DA_PoleL"),FTransform(Pole));
+		}
+		else
+		{
+			Output.Pose[J.Hip] = J.A.GetRelativeTransform(HipParent);
+			Output.Pose[J.Knee] = J.B.GetRelativeTransform(J.A);
+			Output.Pose[J.Foot] = J.C.GetRelativeTransform(J.B);
+		}
 		const FVector Solved = J.Contact + World.TransformVector(J.C.GetLocation() - OldFoot + J.RollOffset);
 		Output.Curve.Set(I ? TEXT("DA_LockR") : TEXT("DA_LockL"), J.Grip);
 		Output.Curve.Set(I ? TEXT("DA_ToeR") : TEXT("DA_ToeL"), Support[I].Toe ? 1.f : 0.f);

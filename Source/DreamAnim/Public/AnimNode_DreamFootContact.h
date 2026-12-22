@@ -12,6 +12,9 @@ struct DREAMANIM_API FAnimNode_DreamFootContact : public FAnimNode_Base
 
 	UPROPERTY(EditAnywhere, Category=Links)
 	FPoseLink Source;
+	/** Pass current targets as pose attributes to DreamGroundPelvis and DreamGroundLeg instead of writing bones. */
+	UPROPERTY(EditAnywhere, Category=Contact, meta=(PinShownByDefault))
+	bool RigSolve = false;
 	UPROPERTY(EditAnywhere, Category=Rig)
 	FName Pelvis = TEXT("pelvis");
 	UPROPERTY(EditAnywhere, Category=Rig)
