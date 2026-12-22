@@ -61,6 +61,37 @@ It requires level static ground and speed at or below 210 cm/s. Moving
 bases and steps retain ordinary foot contact. Neither transfer moves
 the capsule.
 
+### Optional Control Rig handoff
+
+Set `RigSolve` only on a graph where the next node runs a Control Rig
+with a `DreamGroundPelvis` unit followed by two `DreamGroundLeg` units
+(left, then right). Configure the hip, spine, chest and leg keys in the
+rig. Use its input pose and allow pose attributes to pass through.
+The planner puts the hip shift, balance rotation, pole positions and
+ankle targets on the current pose's root as transform attributes. The
+units solve the joints in component space during Forward Solve. They
+do nothing without those attributes. Disable this path in a test session
+with `a.DreamAnim.GroundRig 0` to use the inline solver on the original pose.
+Optionally add the curve `DA_RigSolved` to the rig hierarchy to mark the
+right-leg solve. The executable units require ControlRig and RigVM.
+
+On this path, supply left and right time to strike in `LandingTimes.X/Y`
+(seconds) and the nominal forward strike lead in Z (cm). Z = 0 disables
+the cadence probe. The game thread samples the preceding clock advanced
+by one update. On slow steps a positive predicted rise contributes
+clearance to the free foot. On moving bases each contact keeps its own
+surface transform. A moving primitive cannot start carrying an actor
+standing on the stationary landing.
+
+For a stable stop or idle, enable `Resting` and supply `StandLeft` and
+`StandRight` as the nominal ankle offsets in cm along character forward
+and right. Zero uses the animation. The planner compares the heel, ball
+and toe footprint against a tread, searches up to 18 cm along the facing
+direction, then latches each landing in surface space. `SoleMargins`
+controls the rear margin, toe overhang and half-width. `StanceRange`
+bounds the extra pelvic reach on split levels. No valid patch falls back
+to ordinary contact. This is a finite set of sole samples, not mesh collision.
+
 Put the node after the state machine and inertial blends. It expects an upright
 character, centimetre units, a pelvis above a thigh / calf / ankle chain, and a
 ball bone directly under each ankle. Configure bone names and measure ankle and
