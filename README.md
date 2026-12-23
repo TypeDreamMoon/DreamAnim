@@ -2,6 +2,147 @@
 
 Animation Blueprints and Control Rigs written as text, for Unreal Engine 5.8.
 
+### Cornering and ground contact
+
+```text
+Output = {
+    Locomotion;
+    Inertialization();
+    DreamCornering(Bank = Self.Bank, LookYaw = Self.LookYaw, ChestYaw = Self.ChestYaw);
+    DreamFootContact(AnkleHeight = 12.0, BallHeight = 2.0, StrideScale = Self.StrideScale,
+        LateralShift = Self.ShiftCm, SwingYaw = Self.FootYaw);
+};
+```
+
+The two nodes work independently. Bind the example properties to the corresponding
+fields on your animation instance. DreamCornering consumes filtered actor-space
+angles in degrees. Positive Bank leans to the right. LookYaw and ChestYaw are
+the intended heading offsets for the neck and chest, respectively. Load adds
+forward pitch, ArmLag delays shoulder rotation. Avoid applying the turn twice
+when an authored pivot already owns it. The node applies additive rotations to
+the configured spine, neck and upper arm bones, leaving the root untouched.
+DA_Bank and DA_LeadYaw expose the applied controls for drawing diagnostics.
+
+On DreamFootContact, LateralShift transfers weight towards actor right (cm),
+and SwingYaw turns the unplanted foot trajectory around the hips (degrees).
+Both are zero by default. A planted foot keeps its anchor while the hips move.
+Check the leg's reach and correction budget when tuning sharper turns.
+
+When mixing authored left and right arcs with procedural cornering, the
+optional DA_BakedBank, DA_BakedLook, DA_BakedChest and DA_BakedLoad curves
+give the signed rotation already in the clips (degrees). DA_BakedShift uses cm.
+The solver subtracts only the part in the same direction as the request, up
+to its magnitude. DA_ResidualBank reports the remaining additive bank.
+Unmarked straight runs retain the full procedural response.
+
+Use optional DA_PlantL or DA_PlantR on an authored stop to extend an existing
+contact during the entry blend. End the curve as the other foot takes weight.
+A plant temporarily allows up to twice the ordinary correction distance,
+shifts the hips towards a trailing support and eases back into the release.
+It cannot acquire a foot high in the air. DA_SwingL/R still override a plant.
+During this catch, the solver softens extension at speed and limits abrupt
+knee flexion on the recovering leg. Step limits retain priority. A toe already
+lifting above PlantHeight cannot inherit an extended hold on entry.
+
+Transfer is an optional input for low foot exchanges. Set it to 0.5 during a
+shuffle or a walking stop to limit a near-floor jump between the previous ankle
+and a new pin. Use 1.0 while accelerating out of a stop to unwind a trailing
+anchor over several updates. Zero preserves ordinary contacts. Moving bases
+retain their own local anchors. An optional DA_Stair curve identifies signed
+stair motion (negative descending, positive ascending). A fast descent biases
+the hips down and reserves knee flexion before impact. Compression ramps
+over time and toe-off retains clearance over the departing tread.
+
+Enable Settle only for a walking stop from an established cycle. The solver
+chooses the closing foot from support and forward separation, rolls the
+support heel down and then completes two short transfers over 0.44 s.
+Keep the flag high through that window, clearing it on interruption.
+It requires level static ground and speed at or below 210 cm/s. Moving
+bases and steps retain ordinary foot contact. Neither transfer moves
+the capsule.
+
+### Optional Control Rig handoff
+
+Set `RigSolve` only on a graph where the next node runs a Control Rig
+with a `DreamGroundPelvis` unit followed by two `DreamGroundLeg` units
+(left, then right). Configure the hip, spine, chest and leg keys in the
+rig. Use its input pose and allow pose attributes to pass through.
+The planner puts the hip shift, balance rotation, pole positions and
+ankle targets on the current pose's root as transform attributes. The
+units solve the joints in component space during Forward Solve. They
+do nothing without those attributes. Disable this path in a test session
+with `a.DreamAnim.GroundRig 0` to use the inline solver on the original pose.
+Optionally add the curve `DA_RigSolved` to the rig hierarchy to mark the
+right-leg solve. The executable units require ControlRig and RigVM.
+
+On this path, supply left and right time to strike in `LandingTimes.X/Y`
+(seconds) and the nominal forward strike lead in Z (cm). Z = 0 disables
+the cadence probe. The game thread samples the preceding clock advanced
+by one update. On slow steps a positive predicted rise contributes
+clearance to the free foot. On moving bases each contact keeps its own
+surface transform. A moving primitive cannot start carrying an actor
+standing on the stationary landing.
+
+For short step cycles, author `DA_ShortStride` at 1 on all samples
+including their level approach, and fade it with the pose. On a rig
+graph this enables a shoe clearance allowance during uphill swing and
+a short knee extension reserve at push-off, timed by `LandingTimes`.
+Positive `Transfer` below 0.75 also rolls off the old forefoot anchor
+on level ground during the launch. Leave the curve absent on normal
+long strides. Horizontal speed and camera motion stay with the host.
+
+For a stable stop or idle, enable `Resting` and supply `StandLeft` and
+`StandRight` as the nominal ankle offsets in cm along character forward
+and right. Zero uses the animation. The planner compares the heel, ball
+and toe footprint against a tread, searches up to 18 cm along the facing
+direction, then latches each landing in surface space. `SoleMargins`
+controls the rear margin, toe overhang and half-width. `StanceRange`
+bounds the extra pelvic reach on split levels. No valid patch falls back
+to ordinary contact. This is a finite set of sole samples, not mesh collision.
+
+Put the node after the state machine and inertial blends. It expects an upright
+character, centimetre units, a pelvis above a thigh / calf / ankle chain, and a
+ball bone directly under each ankle. Configure bone names and measure ankle and
+ball centres above the shoe sole in the reference pose. Set SoleDepth to the
+mesh-origin offset above the floor. A zero Weight bypasses the solver.
+
+The game thread probes walkable surfaces below the feet with Visibility
+traces. Pose evaluation scales horizontal stride about the pelvis, anchors the
+active heel or ball in world space, corrects height and slope, and solves the
+legs without stretching. The solver limits pelvis travel and releases contacts
+on lift-off, fast discontinuities and loss of ground.
+
+CharacterMovement carries the capsule. Its current base provides one horizontal
+reference frame, while each shoe traces its own floor height and normal. A
+passing tread cannot tow a foot off a stationary landing. When the base changes,
+the solver rebinds each loaded pin at its previous world point. PreUpdate copies
+the base transform on the game thread. Evaluation never reads the component.
+
+SoftKneeDegrees reserves a bend near extension. The solver limits changes in
+flexion as the foot crosses a stair lip and filters the pelvis correction
+separately from the lateral contact. A value of zero disables the soft knee
+constraint. Compare flexion over consecutive frames in addition to horizontal
+lock error. A stationary pin can still produce an unstable knee.
+
+Set LookAheadSeconds to preview upcoming treads (default 0.20 s, capped at 90 cm).
+The node checks both ends of the shoe, refines reachable tread edges and uses
+MaxStepHeight and ToeClearance to guide the swing. A second reach check protects
+the heel if leg extension pulled it back over a lip. A zero horizon disables
+the extra probes. The profiles use additional game-thread traces, so limit
+their use for distant characters. They approximate the sole with two points.
+Rigid vertical lifts are the tested moving-base case. Deforming supports,
+network prediction, and characters with arbitrary gravity need separate testing.
+
+For low shuffles and pivots, animate `DA_SwingL` or `DA_SwingR` above 0.35 during
+intentional travel. The optional output curves `DA_LockL/R`, `DA_ToeL/R`,
+`DA_BeforeL/R`, `DA_AfterL/R` and `DA_Pelvis` expose contact weight, pivot,
+horizontal offsets from the pin before and after the solve (cm), and pelvis Z.
+Measure the final socket positions across frames separately when checking slip.
+
+For each side, DA_BaseL/R signals a movable hit. DA_StepL/R and DA_LeadL/R
+report the signed height and forward distance of a predicted change.
+DA_LiftL/R is the smoothed anticipatory adjustment before final clearance limits.
+
 All logic stays in the C++ anim instance a Blueprint derives from. The anim graph, its state machines,
 cached poses, layers and linked graphs are written in `.dab` files. A file only reads C++ state and calls
 C++ functions; the build writes whatever Blueprint glue that needs. The text is the source of truth: a

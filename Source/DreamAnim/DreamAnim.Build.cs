@@ -8,6 +8,7 @@ public class DreamAnim : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "ControlRig", "RigVM" });
+		PrivateDependencyModuleNames.Add("AnimationCore");
 	}
 }
