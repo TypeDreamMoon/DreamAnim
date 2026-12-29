@@ -4,6 +4,7 @@
 
 #include "ControlRig.h"
 #include "EulerTransform.h"
+#include "Misc/EngineVersionComparison.h"
 #include "Rigs/RigHierarchy.h"
 #include "Rigs/RigHierarchyElements.h"
 
@@ -79,7 +80,12 @@ namespace UE::DreamAnim::Rig::Tests
 			}
 			const double Phase = Time * 2.0 + Index * 0.37;
 			++Index;
-			switch (Control->Settings.ControlType)
+#if UE_VERSION_OLDER_THAN(5, 9, 0)
+			const ERigControlType ControlType = Control->Settings.ControlType;
+#else
+			const ERigControlType ControlType = Hierarchy->GetControlType(Control);
+#endif
+			switch (ControlType)
 			{
 			case ERigControlType::Bool:
 				Hierarchy->SetControlValue(Key, FRigControlValue::Make<bool>(((Frame / 20) + Index) % 2 == 0));

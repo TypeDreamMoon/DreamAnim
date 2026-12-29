@@ -6,6 +6,7 @@
 #include "DcrNodeDefaults.h"
 #include "DcrValues.h"
 #include "Engine/SkeletalMesh.h"
+#include "Misc/EngineVersionComparison.h"
 #include "RigVMCore/RigVMTemplate.h"
 #include "RigVMModel/Nodes/RigVMAggregateNode.h"
 #include "RigVMModel/Nodes/RigVMCollapseNode.h"
@@ -498,13 +499,18 @@ namespace UE::DreamAnim::Rig
 			{
 				Out.Kind = EDcrNodeKind::ExternalCall;
 				// The asset, not its generated class: the Blueprint kind keeps its functions on RigName_C.
-				FString Host = Header.LibraryPointer.HostObject.GetAssetPathString();
+#if UE_VERSION_OLDER_THAN(5, 9, 0)
+				const FSoftObjectPath HostObjectPath = Header.LibraryPointer.HostObject;
+#else
+				const FSoftObjectPath HostObjectPath = Header.LibraryPointer.GetHostPath();
+#endif
+				FString Host = HostObjectPath.GetAssetPathString();
 				if (Host.EndsWith(TEXT("_C")))
 				{
 					Host.LeftChopInline(2);
 				}
 				Out.FunctionHost = Host;
-				if (Header.LibraryPointer.HostObject.IsNull())
+				if (HostObjectPath.IsNull())
 				{
 					Context.AddUnsupported(Location, TEXT("call to a function in an unknown asset"));
 				}
@@ -874,13 +880,19 @@ namespace UE::DreamAnim::Rig
 
 		void ExtractControlProperties(FValueContext& Context, const FString& Location, URigHierarchy* Hierarchy, FRigControlElement* Control, FDcrModelElement& Out)
 		{
+#if UE_VERSION_OLDER_THAN(5, 9, 0)
+			const FRigControlSettings& Settings = Control->Settings;
+#else
+			// The hierarchy now stores topology and per-instance settings separately.
+			const FRigControlSettings Settings = Hierarchy->MakeControlSettings(Control);
+#endif
 			// A control the text adds gets the limit array of its type (URigHierarchyController::AddControl): no limits.
 			FRigControlSettings Defaults;
 			FRigControlSettings Typed;
-			Typed.ControlType = Control->Settings.ControlType;
+			Typed.ControlType = Settings.ControlType;
 			Typed.SetupLimitArrayForType();
 			Defaults.LimitEnabled = Typed.LimitEnabled;
-			AddStructDifferences(Context, Location, FRigControlSettings::StaticStruct(), &Control->Settings, &Defaults, TSet<FName>(), Out.Properties);
+			AddStructDifferences(Context, Location, FRigControlSettings::StaticStruct(), &Settings, &Defaults, TSet<FName>(), Out.Properties);
 
 			const FTransform Offset = Hierarchy->GetControlOffsetTransform(Control, ERigTransformType::InitialLocal);
 			if (!IsIdentity(Offset))
@@ -892,7 +904,7 @@ namespace UE::DreamAnim::Rig
 			// store keeps a validity flag and unused floats the text never sees.
 			const FRigControlValue InitialValue = Hierarchy->GetControlValue(Control, ERigControlValueType::Initial);
 			const FString Initial = ControlValueText(InitialValue);
-			if (!IsDcrControlValueIdentity(Control->Settings.ControlType, InitialValue))
+			if (!IsDcrControlValueIdentity(Settings.ControlType, InitialValue))
 			{
 				AddStructValue(Context, Location, Out.Properties, TEXT("Initial"), *FRigControlValue::StaticStruct(), Initial);
 			}

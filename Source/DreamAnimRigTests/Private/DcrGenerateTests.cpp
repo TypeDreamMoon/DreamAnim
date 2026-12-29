@@ -527,6 +527,29 @@ bool FDcrGenerateRebuildTest::RunTest(const FString& Parameters)
 		URigVMGraph* Graph = FindDcrModelGraph(Caller.Rig, TEXT("RigVMModel"));
 		URigVMNode* Call = Graph ? Graph->FindNodeByName(FName(TEXT("Call"))) : nullptr;
 		TestTrue(Label + TEXT(": the caller's call node still exists"), Cast<URigVMFunctionReferenceNode>(Call) != nullptr);
+
+		// Check the asset path read back from the call, including the Blueprint case where the
+		// function is hosted on the generated class. Compiling the caller alone never reads it back.
+		FDcrModel ExtractedCaller;
+		if (TestTrue(Label + TEXT(": extract the rebuilt caller"), ExtractDcrModel(Caller.Rig, ExtractedCaller).bSuccess))
+		{
+			const FDcrModelNode* External = nullptr;
+			for (const FDcrModelGraph& ModelGraph : ExtractedCaller.Graphs)
+			{
+				External = ModelGraph.Nodes.FindByPredicate([](const FDcrModelNode& Node)
+				{
+					return Node.Kind == EDcrNodeKind::ExternalCall && Node.Name == TEXT("Call");
+				});
+				if (External)
+				{
+					break;
+				}
+			}
+			if (TestNotNull(Label + TEXT(": extracted the external call"), External))
+			{
+				TestEqual(Label + TEXT(": the host is the callee asset"), External->FunctionHost, CalleePath);
+			}
+		}
 		const TArray<FString> CompileErrors = CompileDcrRig(Caller.Rig);
 		TestTrue(Label + TEXT(": the caller compiles"), CompileErrors.IsEmpty());
 		for (const FString& Error : CompileErrors)

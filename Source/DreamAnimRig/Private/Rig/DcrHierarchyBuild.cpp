@@ -6,6 +6,7 @@
 
 #include "DcrGenerateContext.h"
 
+#include "Misc/EngineVersionComparison.h"
 #include "Misc/StringOutputDevice.h"
 #include "Rigs/RigHierarchy.h"
 #include "Rigs/RigHierarchyController.h"
@@ -161,10 +162,21 @@ namespace UE::DreamAnim::Rig::Gen
 				}
 				const FRigElementKey Added = Controller.AddControl(Name, Parent, Settings, Initial, Offset, ShapeTransform, false, false);
 				// The engine gives a control a display name no sibling has; older rigs hold two the same, kept as written.
-				FRigControlElement* Control = Controller.GetHierarchy()->Find<FRigControlElement>(Added);
+				URigHierarchy* Hierarchy = Controller.GetHierarchy();
+				FRigControlElement* Control = Hierarchy->Find<FRigControlElement>(Added);
 				if (Control && !Settings.DisplayName.IsNone())
 				{
+#if UE_VERSION_OLDER_THAN(5, 9, 0)
 					Control->Settings.DisplayName = Settings.DisplayName;
+#else
+					if (Hierarchy->GetControlSettingsTopology(Control).DisplayName != Settings.DisplayName)
+					{
+						// Keep the limits initialized by AddControl when restoring the authored name.
+						FRigControlSettings AddedSettings = Hierarchy->MakeControlSettings(Control);
+						AddedSettings.DisplayName = Settings.DisplayName;
+						Hierarchy->SetElementControlSettings(Control, AddedSettings);
+					}
+#endif
 				}
 				return Added;
 			}
