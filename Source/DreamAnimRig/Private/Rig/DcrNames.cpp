@@ -164,7 +164,10 @@ namespace UE::DreamAnim::Rig
 				for (int32 Index = 0; Index < Templates.Num(); ++Index)
 				{
 					const FRigVMTemplate& Template = Templates[Index];
-					if (Template.UsesDispatch() || !Template.SupportsExecuteContextStruct(ExecuteContext))
+					// Removing a type can leave the first permutation at INDEX_NONE in a non-empty template.
+					// The template's context query dereferences that function without checking it.
+					if (Template.UsesDispatch() || !Template.GetPrimaryPermutation()
+						|| !Template.SupportsExecuteContextStruct(ExecuteContext))
 					{
 						continue;
 					}
