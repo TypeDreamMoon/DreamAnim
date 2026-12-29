@@ -241,10 +241,43 @@ namespace UE::DreamAnim::Rig::Tests
 		{
 			return false;
 		}
-		FRigControlSettings Settings = Control->Settings;
+		URigHierarchyController* Controller = Rig.ControlRig->GetHierarchyController();
+		FRigControlSettings Settings = Controller->GetControlSettings(Handle);
 		Settings.ShapeColor = FLinearColor(0.f, 0.5f, 1.f, 1.f);
-		Rig.ControlRig->GetHierarchyController()->SetControlSettings(Handle, Settings, false);
+		Controller->SetControlSettings(Handle, Settings, false);
 		return ExpectWrittenBack(*this, Rig, WriteBackText, 2, TEXT("ShapeColor = (0, 0.5, 1, 1);"));
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDcrWriteBackSiblingControlsTest, "DreamAnim.Rig.WriteBack.SiblingControls", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	bool FDcrWriteBackSiblingControlsTest::RunTest(const FString& Parameters)
+	{
+		// Older rigs can have sibling controls with the same display name but different value types.
+		const FString Text = TEXT(R"(ControlRig(Name="DreamAnimRigTests/WriteBack/CR_SiblingControls")
+{
+    Hierarchy = {
+        Null pivot {}
+        Control first { Parent = Null(pivot); DisplayName = "Weight"; }
+        Control second
+        {
+            Parent = Null(pivot);
+            DisplayName = "Weight";
+            ControlType = Float;
+            Initial = 0.5;
+            ShapeColor = (0, 0.5, 1, 1);
+        }
+    }
+}
+)");
+		const FDcrRig Rig = MakeRig(*this, Text);
+		if (!Rig.IsValid())
+		{
+			return false;
+		}
+		const FRigElementKey Second(TEXT("second"), ERigElementType::Control);
+		const FRigControlSettings Settings = Rig.ControlRig->GetHierarchyController()->GetControlSettings(Second);
+		TestEqual(TEXT("the sibling keeps its display name"), Settings.DisplayName, FName(TEXT("Weight")));
+		TestEqual(TEXT("the float keeps its default limit array"), Settings.LimitEnabled.Num(), 1);
+		return ExpectWrittenBack(*this, Rig, Text, 0, nullptr);
 	}
 
 	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDcrWriteBackInitialTransformTest, "DreamAnim.Rig.WriteBack.InitialTransform", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
