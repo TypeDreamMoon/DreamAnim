@@ -6,6 +6,7 @@
 #include "DcrNodeDefaults.h"
 #include "DcrValues.h"
 #include "Engine/SkeletalMesh.h"
+#include "Misc/EngineVersionComparison.h"
 #include "RigVMCore/RigVMTemplate.h"
 #include "RigVMModel/Nodes/RigVMAggregateNode.h"
 #include "RigVMModel/Nodes/RigVMCollapseNode.h"
@@ -498,13 +499,18 @@ namespace UE::DreamAnim::Rig
 			{
 				Out.Kind = EDcrNodeKind::ExternalCall;
 				// The asset, not its generated class: the Blueprint kind keeps its functions on RigName_C.
-				FString Host = Header.LibraryPointer.HostObject.GetAssetPathString();
+#if UE_VERSION_OLDER_THAN(5, 9, 0)
+				const FSoftObjectPath HostObjectPath = Header.LibraryPointer.HostObject;
+#else
+				const FSoftObjectPath HostObjectPath = Header.LibraryPointer.GetHostPath();
+#endif
+				FString Host = HostObjectPath.GetAssetPathString();
 				if (Host.EndsWith(TEXT("_C")))
 				{
 					Host.LeftChopInline(2);
 				}
 				Out.FunctionHost = Host;
-				if (Header.LibraryPointer.HostObject.IsNull())
+				if (HostObjectPath.IsNull())
 				{
 					Context.AddUnsupported(Location, TEXT("call to a function in an unknown asset"));
 				}
